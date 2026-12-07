@@ -20,8 +20,32 @@ function findMonsterByNetId(netId) {
 
 // 对怪物造成伤害：加入者上报主机由主机权威结算，主机/单机本地结算。
 // 返回 true 表示本地已确认击杀（仅主机/单机会返回 true，加入者恒为 false）。
+/**
+ * 命中反馈：飘字 + 命中停顿。
+ *
+ * 放在统一扣血入口而不是各个攻击分支里，是为了让木棍 / 弹丸 / 技能
+ * 三条路径的手感完全一致 —— 之前这三条路径各自写特效，玩家感受到的
+ * 打击反馈强度参差不齐，最"重"的一下反而不如轻的响。
+ */
+function monsterHitFeedback(m, dealt) {
+  if (!window.VX || !VX.vfx || !m || !m.position) return;
+  if (!(dealt > 0)) return;
+  var sc = (m.userData && m.userData.type && m.userData.type.scale) || 1;
+  var p = m.position.clone();
+  p.y += Math.min(2.6, 1.05 * sc);
+  var big = dealt >= 80;
+  VX.vfx.damageText(p, '-' + Math.round(dealt), {
+    color: big ? '#ffb057' : '#ffe9a8',
+    size: big ? 1.15 : 0.92,
+    rise: big ? 1.9 : 1.5
+  });
+  // 大伤害顿得更久：这一下"重"要能被手感觉到
+  VX.vfx.hitStop(big ? 0.095 : 0.06);
+}
+
 function dealMonsterDamage(m, dealt, isChaser) {
   if (!m || !m.userData) return false;
+  monsterHitFeedback(m, dealt);
   if (GS.mode === 'multiplayer' && !GS.isHost) {
     // 加入者：本地先做**预测扣血**，让血条立刻动起来，再上报主机权威结算。
     //
@@ -549,6 +573,138 @@ function spawnRemoteAttackFx(data, fromPeerId) {
 // 原来这段是写死在 attack() 里的，队友端要画一样的子弹只能复制一份，
 // 复制两份就会漂移（改了一处忘另一处）。抽成函数，本地和「队友攻击特效」共用。
 // ============================================================
+// ============================================================
+// 字母连发弓：立体字母弹药
+//
+// 改造原因：原来射的是"细圆柱箭杆 + 两片 PlaneGeometry 羽毛"，
+// 侧面看就是一根横着的纸片。而且这把弓的题目全是英语单词
+// （cat / apple / red…），射出一根普通箭本身就和主题对不上。
+//
+// 现在每发子弹是一枚**立体的字母**（A~Z 随机），用 5×7 点阵排方块：
+//   · 每个字母一个 InstancedMesh —— 十几个方块合成 1 个 draw call，
+//     连发时不会把 draw call 顶起来；
+//   · 方块共用同一个 BoxGeometry 和同一个发光材质，模板按字母缓存、clone 复用；
+//   · 颜色走 HDR（×1.55 + toneMapped:false），后处理的光晕会直接把字母抓成
+//     "发光体"，夜里很远就能看见飞出去的是哪个字母。
+//
+// 朝向：字母必须让玩家读得出来。这里在更新循环里只绕 Y 轴转向相机
+// （不是整体 billboard）—— 整体 billboard 会让字母跟着镜头上仰"躺倒"，
+// 从下往上看时会变成一堆扁条。
+// ============================================================
+var LETTER_BITMAP = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01111', '10000', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111']
+};
+var LETTER_KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+var LETTER_CELL = 0.116;   // 点距
+var LETTER_BOX = 0.090;    // 方块边长（明显小于点距 → 方块之间留缝，读得清）
+var _letterGeo = null;
+var _letterMatCache = {};
+var _letterTpl = {};
+
+function _letterBoxGeo() {
+  if (!_letterGeo) _letterGeo = new THREE.BoxGeometry(LETTER_BOX, LETTER_BOX, LETTER_BOX);
+  return _letterGeo;
+}
+
+function _letterMat(color) {
+  var key = String(color);
+  if (_letterMatCache[key]) return _letterMatCache[key];
+  // 亮度刻意压在 1.0，**不**做到 HDR 溢出。
+  // 点阵字母是一堆彼此靠近的小方块，一旦亮度超过后处理阈值，
+  // 每个方块都会向外扩散光晕，相邻方块的光晕叠在一起把缝隙填满，
+  // 字母直接糊成一个蓝团（实测第一版就是这样，完全认不出字）。
+  // 让它"亮但不发光"，清晰度交给方块结构，氛围交给外层那层淡光。
+  var m = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(color).multiplyScalar(1.0),
+    toneMapped: false
+  });
+  _letterMatCache[key] = m;
+  return m;
+}
+
+function _buildLetterTemplate(ch, color) {
+  var key = ch + '|' + color;
+  if (_letterTpl[key]) return _letterTpl[key];
+  var rows = LETTER_BITMAP[ch] || LETTER_BITMAP.A;
+
+  var cells = [];
+  for (var r = 0; r < 7; r++) {
+    for (var c = 0; c < 5; c++) {
+      if (rows[r].charAt(c) === '1') cells.push([c, r]);
+    }
+  }
+
+  var im = new THREE.InstancedMesh(_letterBoxGeo(), _letterMat(color), cells.length);
+  var dummy = new THREE.Object3D();
+  var cx = (5 - 1) / 2, cy = (7 - 1) / 2;
+  for (var i = 0; i < cells.length; i++) {
+    dummy.position.set((cells[i][0] - cx) * LETTER_CELL, (cy - cells[i][1]) * LETTER_CELL, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    im.setMatrixAt(i, dummy.matrix);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  // 实例的偏移不在 geometry 的包围球里，交给引擎剔除会被误判裁掉
+  im.frustumCulled = false;
+  _letterTpl[key] = im;
+  return im;
+}
+
+function buildLetterProjectile(w) {
+  var ch = LETTER_KEYS[Math.floor(Math.random() * LETTER_KEYS.length)];
+  var tpl = _buildLetterTemplate(ch, w.color === undefined ? 0x4488ff : w.color);
+  var letter = tpl.clone();
+
+  var g = new THREE.Group();
+  g.add(letter);
+
+  // 字母背后一层软光：让它在暗处不是"几块蓝方块"，而是一个发光体。
+  // 直接复用 VFX 层的径向渐变贴图不方便（没对外导出），这里用加色材质
+  // 加一个大一点的半透明方块阵列会太脏 —— 所以用一个扁平的发光盒兜住。
+  var halo = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 10, 8),
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(w.color === undefined ? 0x4488ff : w.color).multiplyScalar(0.85),
+      transparent: true,
+      opacity: 0.05,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false
+    })
+  );
+  halo.position.z = -0.04;
+  g.add(halo);
+  g.userData.letter = ch;
+  g.userData.halo = halo;
+  return g;
+}
+
 function buildProjectileMesh(w) {
   var proj;
   if (w.type === 'beam') {
@@ -575,20 +731,8 @@ function buildProjectileMesh(w) {
     ring.rotation.x = Math.PI / 2; proj.add(ring);
     proj.userData.ring = ring;
   } else {
-    var arrowMat = new THREE.MeshStandardMaterial({ color: w.color, emissive: w.color, emissiveIntensity: 0.6, transparent: true, opacity: 0.9 });
-    var arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6), arrowMat);
-    arrowShaft.rotation.z = Math.PI / 2;
-    proj = new THREE.Group();
-    proj.add(arrowShaft);
-    var arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.2, 6), arrowMat);
-    arrowHead.rotation.z = -Math.PI / 2; arrowHead.position.x = 0.35; proj.add(arrowHead);
-    var featherMat = new THREE.MeshBasicMaterial({ color: 0xaaccff, transparent: true, opacity: 0.6 });
-    [-0.2, -0.25].forEach(function (px) {
-      var feather = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.12), featherMat);
-      feather.position.set(px, 0.05, 0); proj.add(feather);
-    });
-    var glow = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.52, 6), new THREE.MeshBasicMaterial({ color: w.color, transparent: true, opacity: 0.2 }));
-    glow.rotation.z = Math.PI / 2; proj.add(glow);
+    // 字母连发弓：一枚立体字母（见上方 LETTER_BITMAP 的说明）
+    proj = buildLetterProjectile(w);
   }
   return proj;
 }
@@ -694,8 +838,16 @@ function attack() {
 
   var proj = buildProjectileMesh(w);
 
+  // 出膛点：从角色**右肩**侧前方射出，而不是从身体正中。
+  //
+  // 原来是从 player.position 正上方 1.2 米发出，而第三人称相机挂在角色
+  // 斜后上方 —— 子弹永远在角色的正后方，被自己的模型挡个正着，
+  // 玩家只能看到"一团东西从头顶冒出来然后消失"，根本看不清射出去的是什么。
+  // 往右让开 0.42 米、抬到肩膀高度后，弹道从角色轮廓外飞出，一眼可见。
+  var _right = new THREE.Vector3(-dir.z, 0, dir.x);
   proj.position.copy(player.position);
-  proj.position.y += 1.2;
+  proj.position.y += 1.45;
+  proj.position.addScaledVector(_right, 0.42);
 
   var angle = Math.atan2(dir.x, dir.z);
   proj.rotation.y = -angle;
@@ -1071,6 +1223,11 @@ function monsterAttack(m) {
     if (GS.mode === 'multiplayer' && typeof PeerManager !== 'undefined' && PeerManager.connected) {
       PeerManager.broadcast('monster_attack_fx', {
         netId: m.userData.netId || null,
+        // model 让远端在"找不到本地那只怪"时也能放对特效：
+        // 怪物刚重生换了 netId、或快照还没到的那几百毫秒里，
+        // netId 回查必然落空 —— 以前就退化成一条通用红爪痕，
+        // 医生劈锯和病人挠人在队友屏幕上长得一模一样。
+        model: (t.model || null),
         x: m.position.x,
         z: m.position.z,
         tx: player.position.x,

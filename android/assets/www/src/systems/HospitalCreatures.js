@@ -325,7 +325,10 @@ function hcBuildSurgeon(t) {
     [0.252, 0.24],
     [0.242, 0.4]      // 肩
   ]);
-  var coat = new THREE.Mesh(hcOpenLathe(coatRows, 1.6, false, 26), M.gown);
+  // 开口从 1.6(92°) 收到 1.15(66°)：92° 的缺口在这个视角下几乎吞掉整个正面，
+  // 玩家看到的是"一件绿衣服配两条白袖子"，认不出那是白大褂。
+  // 66° 仍然露出肚腩和刷手服，但整体轮廓读得出"披着白袍的医生"。
+  var coat = new THREE.Mesh(hcOpenLathe(coatRows, 1.15, false, 26), M.gown);
   coat.position.y = 0.14;
   coat.scale.z = 0.86;
   hcShadow(coat, true);
@@ -428,12 +431,12 @@ function hcBuildSurgeon(t) {
   guard.position.y = 0.63;
   dao.add(guard);
   // 刀身：宽厚的剁骨刀（刀背厚、刀刃薄，前面那道是刃）
-  var daoBlade = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.52, 0.26), M.steel);
+  var daoBlade = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.52, 0.26), M.steel);
   daoBlade.position.set(0, 0.91, 0.075);
   hcShadow(daoBlade);
   dao.add(daoBlade);
   // 刀背（加厚的一条，厚度感）
-  var spine = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.52, 0.05), M.steelDark);
+  var spine = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.52, 0.05), M.steelDark);
   spine.position.set(0, 0.91, -0.06);
   dao.add(spine);
   // 刃口（发亮 + 血垢）
@@ -443,6 +446,14 @@ function hcBuildSurgeon(t) {
   var edgeBlood = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.4, 0.012), M.blood);
   edgeBlood.position.set(0, 0.86, 0.216);
   dao.add(edgeBlood);
+  // 刃光：一条贴着实刃的加色高光。
+  // 这把锯是医生身上最大的识别符号，但它用的是暗金属材质 —— 夜里在走廊尽头
+  // 只是一条比背景更黑的影子。加一条自发光的刃口后，5 米外就能看出
+  // "那边有个人肩上扛着发亮的刀"，比任何身体细节都管用。
+  var edgeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.54, 0.032),
+    VX.materials.glow(0xcfe8f0, 0.32, true));
+  edgeGlow.position.set(0, 0.91, 0.226);
+  dao.add(edgeGlow);
   // 刀身上的豁口（两处崩刃，砍在骨头上崩的）
   [[0.24, -0.02], [0.08, 0.01]].forEach(function (np) {
     var nick = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.05, 4), M.steelDark);
@@ -545,7 +556,9 @@ function hcBuildSurgeon(t) {
     eye.position.set(s * 0.046, 0.022, 0.116);
     head.add(eye);
     if (s === 1) {
-      var halo = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), VX.materials.glow(0x6cff9a, 0.26, true));
+      // 发光眼是夜里的第一识别符号，尺寸和浓度都往上提了一档：
+      // 4 米外头部只有二十来像素，0.038 的光晕会整个糊进眼窝里看不见
+      var halo = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 8), VX.materials.glow(0x6cff9a, 0.30, true));
       halo.position.copy(eye.position);
       head.add(halo);
     }
@@ -564,7 +577,9 @@ function hcBuildSurgeon(t) {
   mirrorLens.position.set(0, 0.111, 0.107);
   mirrorLens.rotation.x = -0.45;
   head.add(mirrorLens);
-  var lampGlow = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 10), VX.materials.glow(0xc8ffe0, 0.2, true));
+  // 头灯的光晕刻意做很小：它正好在最亮的位置（额头），给大了会把
+  // 眼睛、口罩、嘴一次性烧成一片白光，玩家反而看不到任何表情
+  var lampGlow = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), VX.materials.glow(0xc8ffe0, 0.12, true));
   lampGlow.position.set(0, 0.112, 0.115);
   head.add(lampGlow);
 
@@ -760,6 +775,12 @@ function hcBuildPatient(t) {
   var gut = new THREE.Mesh(S.blob(0.055, 0.2, 8), VX.materials.std(0x5a2a2a, { rough: 0.8 }));
   gut.position.set(0, 0.14, 0.07);
   torso.add(gut);
+  // 敞开的胸口上加一层暗红微光：病号服是浅蓝的，敞开处如果没有一点亮度，
+  // 4 米外整件衣服就是一块均匀的浅色布，看不出"胸口是破开的"
+  var gutGlow = new THREE.Mesh(S.blob(0.075, 0.16, 8), VX.materials.glow(0x8c1a14, 0.30, true));
+  gutGlow.position.set(0, 0.22, 0.075);
+  gutGlow.scale.set(1.1, 1.15, 0.5);
+  torso.add(gutGlow);
 
   // 病号服：开口朝前（缺口 72°），只盖两侧和后背
   var gownRows = hcProfile([
@@ -908,7 +929,7 @@ function hcBuildPatient(t) {
   iris.position.set(-0.042, 0.004, 0.126);
   iris.scale.z = 0.5;
   head.add(iris);
-  var eyeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), VX.materials.glow(0xcfffe0, 0.26, true));
+  var eyeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), VX.materials.glow(0xcfffe0, 0.40, true));
   eyeGlow.position.copy(eye.position);
   head.add(eyeGlow);
   var tear = new THREE.Mesh(new THREE.PlaneGeometry(0.026, 0.09), bloodPlaneMat(32));
@@ -1015,9 +1036,12 @@ function hcBuildGhost(t) {
   var S = VX.shape, M = hcMats();
   var g = new THREE.Group();
 
+  // 透明度从 0.55 压到 0.42：兜帽是个半径 0.2 的双面球壳，
+  // 半透到 0.55 时它自己就成了一颗"绿蛋"，把里面的黑腔、脸和眼睛全糊住了 ——
+  // 玩家看到的是一个发光的蛋，而不是一只披着寿衣的幽灵。
   var shroudMat = new THREE.MeshStandardMaterial({
     color: 0xa9d8c8, roughness: 0.9, metalness: 0,
-    transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false
+    transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false
   });
   var shroudDark = new THREE.MeshStandardMaterial({
     color: 0x7fb6a4, roughness: 0.92, metalness: 0,
@@ -1030,10 +1054,14 @@ function hcBuildGhost(t) {
   // 眼睛用 Basic：不吃光照，任何时候都是两点亮光
   var eyeMat = new THREE.MeshBasicMaterial({ color: 0xd8fff2 });
   var eyeHaloMat = new THREE.MeshBasicMaterial({
-    color: 0x8dffd8, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false
+    color: 0x8dffd8, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false
   });
 
   var body = new THREE.Group();
+  // 纵向拉高 12%：寿衣本身是一个上窄下宽的钟形，飘起来之后整只怪只有
+  // 一米二左右高，在走廊里像一团矮雾。拉高之后才有了"浮着的人"的高度，
+  // 和 1.7 米的病人/医生站在一起也不会显得是个小块。
+  body.scale.set(1, 1.12, 1);
   g.add(body);
 
   // 寿衣：上窄下宽，底部散开
@@ -1050,30 +1078,33 @@ function hcBuildGhost(t) {
   body.add(shroud);
 
   // 兜帽：比肩部明显大一圈，才看得出"头"
-  var hood = new THREE.Mesh(new THREE.SphereGeometry(0.208, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.8), shroudMat);
+  // 兜帽比肩宽 0.208 时，正面看就是一个盖住上半身的"绿蛋壳"——
+  // 里面的脸、黑腔、眼睛全被这层半透明壳压成一团青光。
+  // 收到 0.178（略大于肩 0.17）后，头部才从身体上分离出来。
+  var hood = new THREE.Mesh(new THREE.SphereGeometry(0.178, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.8), shroudMat);
   hood.position.set(0, 1.31, 0.01);
-  hood.scale.set(1, 1.18, 1.08);
+  hood.scale.set(1, 1.14, 1.06);
   body.add(hood);
-  var hoodRim = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.026, 6, 22), shroudDark);
+  var hoodRim = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.024, 6, 22), shroudDark);
   hoodRim.rotation.x = Math.PI / 2 - 0.16;
   hoodRim.position.set(0, 1.2, 0.03);
   body.add(hoodRim);
   // 兜帽里的黑腔（比眼睛浅，眼睛要凸在它前面）
   var voidM = new THREE.Mesh(
-    new THREE.SphereGeometry(0.155, 14, 10),
+    new THREE.SphereGeometry(0.134, 14, 10),
     new THREE.MeshBasicMaterial({ color: 0x030706, transparent: true, opacity: 0.95 })
   );
-  voidM.position.set(0, 1.28, 0.03);
+  voidM.position.set(0, 1.28, 0.035);
   voidM.scale.set(1, 1.12, 0.72);
   body.add(voidM);
 
   // 眼睛
   var eyeHalos = [];
   [-1, 1].forEach(function (s) {
-    var eye = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), eyeMat);
-    eye.position.set(s * 0.062, 1.31, 0.155);
+    var eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 10, 8), eyeMat);
+    eye.position.set(s * 0.058, 1.31, 0.168);
     body.add(eye);
-    var halo = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), eyeHaloMat.clone());
+    var halo = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), eyeHaloMat.clone());
     halo.position.copy(eye.position);
     body.add(halo);
     eyeHalos.push(halo);
@@ -1150,10 +1181,13 @@ function hcBuildGhost(t) {
     wisps.push({ mesh: wisp, phase: Math.random() * Math.PI * 2, h: h });
   }
 
-  // 幽光（别太大，否则整个人糊成一团）
-  var aura = new THREE.Mesh(new THREE.SphereGeometry(0.62, 14, 12), VX.materials.glow(0x7dffd0, 0.06, true));
-  aura.position.y = 0.86;
-  aura.scale.set(1, 1.35, 1);
+  // 幽光：紧贴身体的薄薄一层"不散的气"，只用来柔化边缘。
+  // 半径 0.62×1.35 时它罩住整个上半身，在 4 米外就是一个绿色蛋壳，
+  // 把兜帽、脸、眼睛全糊在一起 —— 收到 0.46 之后留下来的是边缘的辉光，
+  // 而不是把角色变成一团发光的气体。
+  var aura = new THREE.Mesh(new THREE.SphereGeometry(0.46, 14, 12), VX.materials.glow(0x7dffd0, 0.05, true));
+  aura.position.y = 0.88;
+  aura.scale.set(1, 1.28, 1);
   g.add(aura);
 
   // ---------------- 动画 ----------------
@@ -1633,6 +1667,32 @@ function hcBuildOrderly() {
 // ============================================================
 // 入口：按 t.model 分发；不是医院怪物就返回 null（走通用造型）
 // ============================================================
+// ============================================================
+// 体光：给整只怪罩一层极淡的加色光
+//
+// 医院是暗场（环境光压到 0.58、走廊只有 5 盏点光），一只 1.7 米的人形怪物
+// 站在灯与灯之间的暗段里，只剩一个比背景更黑的轮廓 —— 玩家（尤其小孩）
+// 根本看不出那是什么，只会觉得"走廊尽头有一块更黑的地方"。
+//
+// 但也不能给它打一盏真灯：怪物数量会变，每加一个光源全体材质都要重编译。
+// 所以用一层 0.035 浓度的加色球兜住身体，看起来像"这个人身上带着一点点光"，
+// 足以在 8 米外读出"那边有个东西在动"，又不会破坏夜里的压迫感。
+// ============================================================
+function addCreatureBodyGlow(g, t) {
+  if (!g || !window.VX || !VX.materials) return null;
+  var col = t.emissive || 0x8fc9a0;
+  var sc = t.scale || 1;
+  var aura = new THREE.Mesh(
+    new THREE.SphereGeometry(0.50, 12, 10),
+    VX.materials.glow(col, 0.032, true)
+  );
+  aura.position.y = 0.98;
+  aura.scale.set(1.0, 1.30, 0.95);
+  aura.userData.isBodyGlow = true;
+  g.add(aura);
+  return aura;
+}
+
 function buildHospitalCreature(t) {
   if (!t || !t.model) return null;
   var g = null;
@@ -1643,6 +1703,9 @@ function buildHospitalCreature(t) {
   } catch (e) {
     console.error('[HospitalCreatures] 建模失败，回退通用造型:', t.model, e && e.message);
     return null;
+  }
+  if (g) {
+    try { addCreatureBodyGlow(g, t); } catch (e) { }
   }
   // 兼容：万一某个建模函数把动画写在了 userData.tick 上，这里补一次
   if (g && !g.__creatureTick && g.userData && g.userData.tick) g.__creatureTick = g.userData.tick;
@@ -1658,7 +1721,7 @@ function buildHospitalCreature(t) {
 //   疯魔病人：五道乱爪血痕 + 皮屑血点
 //   邪恶幽灵：走远程弹丸，近战特效不会走到这里（防御性返回 true）
 // ============================================================
-function hospitalAttackFX(m) {
+function hospitalAttackFX(m, targetPos) {
   if (!m || !m.userData || !m.userData.type) return false;
   var model = m.userData.type.model;
   if (model !== 'surgeon' && model !== 'patient' && model !== 'ghost') return false;
@@ -1666,26 +1729,35 @@ function hospitalAttackFX(m) {
   if (!window.VX || !VX.vfx) return true;
 
   var t = m.userData.type;
-  var dir = new THREE.Vector3().subVectors(player.position, m.position);
+  // targetPos：可选。联机回放时传"被打的队友位置"——
+  // 加入者端的 player 是本地这个人，如果还按 player.position 算方向，
+  // 队友挨打的特效就会朝着自己这边甩过来，整段光带的方向是错的。
+  var tp = targetPos || (typeof player !== 'undefined' && player ? player.position : null);
+  if (!tp) return true;
+  var dir = new THREE.Vector3().subVectors(tp, m.position);
   dir.y = 0;
   if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
   dir.normalize();
   var scale = t.scale || 1;
-  var mid = new THREE.Vector3().addVectors(m.position, player.position).multiplyScalar(0.5);
+  var mid = new THREE.Vector3().addVectors(m.position, tp).multiplyScalar(0.5);
   mid.y += 1.0 * scale;
 
   if (model === 'surgeon') {
     // 骨锯横扫：一道钢灰色月牙 + 底下的血色爪痕，最后甩出一片血点
-    VX.vfx.slash(mid, dir, 0xcfd8dc, { radius: 2.0 * scale, arc: 2.5, life: 0.3 });
+    // 白热的锯光压过血色爪痕：一把钢锯扫过去，最先看到的是金属反光那一瞬
+    VX.vfx.slash(mid, dir, 0xf2f8ff, { radius: 2.2 * scale, arc: 2.6, life: 0.34 });
     VX.vfx.slashLines(mid, dir, 0x8a1410, { count: 3, length: 1.9 * scale, spread: 0.3 * scale });
+    // 刀刃划过空气的细火星：三道极细的白线，比爪痕快、比爪痕短
+    VX.vfx.slashLines(mid, dir, 0xffffff, { count: 2, length: 1.4 * scale, spread: 0.12 * scale });
     VX.vfx.impact(mid, 0x7a100c, {
       scale: 0.9, chipColor: 0x5a0e0c, chipCount: 8,
       streakCount: 5, groundRing: false
     });
     VX.vfx.shake(0.14, 0.3);
   } else {
-    // 疯魔病人：五道乱爪，又快又脏
+    // 疯魔病人：五道乱爪，又快又脏；叠一层浅色高光，让爪痕在暗背景里有"锋"
     VX.vfx.slashLines(mid, dir, 0x9b1a12, { count: 5, length: 1.5 * scale, spread: 0.42 * scale });
+    VX.vfx.slashLines(mid, dir, 0xff9a8a, { count: 2, length: 1.2 * scale, spread: 0.26 * scale });
     VX.vfx.impact(mid, 0x6e120e, {
       scale: 0.75, chipColor: 0x4a0c0a, chipCount: 6,
       streakCount: 4, groundRing: false

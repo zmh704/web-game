@@ -21,6 +21,13 @@ VX.vfx = (function () {
 
   // 相机震动状态（模块内维护，game-main 每帧取 offset）
   var shakeAmp = 0, shakeDur = 0.001, shakeTimer = 0;
+
+  // 命中停顿（hit-stop）：击中瞬间把全局时间流速压到 20%，持续 60~90ms。
+  // 这是"打击感"里性价比最高的一条 —— 不需要任何新模型/新贴图，
+  // 靠时间本身的变化让大脑感觉"这一下砸实了"。
+  // 对儿童向游戏尤其重要：他们判断"打到了没有"几乎全靠画面节奏，
+  // 而不是血条数字。
+  var hitStopTimer = 0, hitStopDur = 0.001, hitStopScale = 0.18;
   var offset = new THREE.Vector3();
   var impactLight = null, lightTimer = 0, lightDur = 0.001, lightPower = 0;
 
@@ -70,11 +77,28 @@ VX.vfx = (function () {
     return ringTex;
   }
 
+  // ------------------------------------------------------------
+  // HDR 增益：特效材质的颜色被推到 1 倍以上。
+  //
+  // 为什么需要它：加色混合的亮度上限就是 1.0，一旦落在"被灯光照亮的沙地"
+  // （线性值约 0.6~0.7）同一区间，特效和背景就分不开——这就是之前挥砍月牙
+  // 看起来像"灰白平面"的原因。把颜色推到 1.8 倍后，配合 half-float 渲染目标，
+  // 后处理层可以用 1.0 的阈值精确挑出这些像素做光晕，
+  // 而地面（永远 <1.0）完全不参与，画面不会发雾。
+  // 8bit 设备上这些值会被钳到 1.0，退化成"纯白高光"，观感仍成立。
+  // ------------------------------------------------------------
+  var VFX_HDR_GAIN = 1.6;
+  function hdrColor(color) {
+    var c = new THREE.Color(color);
+    c.multiplyScalar(VFX_HDR_GAIN);
+    return c;
+  }
+
   // 加色混合材质：toneMapped=false 让亮部不被 ACES 压暗，特效才够"亮"
   function glowMat(color, opacity, tex) {
     return new THREE.MeshBasicMaterial({
       map: tex || getGlow(),
-      color: color,
+      color: hdrColor(color === undefined ? 0xffffff : color),
       transparent: true,
       opacity: opacity === undefined ? 1 : opacity,
       blending: THREE.AdditiveBlending,
@@ -86,7 +110,7 @@ VX.vfx = (function () {
 
   function flatMat(color, opacity) {
     return new THREE.MeshBasicMaterial({
-      color: color,
+      color: hdrColor(color === undefined ? 0xffffff : color),
       transparent: true,
       opacity: opacity === undefined ? 1 : opacity,
       blending: THREE.AdditiveBlending,
@@ -468,6 +492,106 @@ VX.vfx = (function () {
   }
 
   // ------------------------------------------------------------
+  // 命中停顿
+  // ------------------------------------------------------------
+  function hitStop(dur, scale) {
+    hitStopDur = Math.max(0.001, dur || 0.07);
+    hitStopTimer = Math.max(hitStopTimer, hitStopDur);
+    if (scale !== undefined) hitStopScale = scale;
+  }
+
+  // 返回本帧的时间流速倍率，并顺带推进计时。
+  // 不用 delta 累减，而是用「剩余时长」二分：这样无论帧率多少，
+  // 停顿的实际感受长度都一致。
+  function hitStopFactor(rawDelta) {
+    if (hitStopTimer <= 0) return 1;
+    hitStopTimer -= (rawDelta || 0.016);
+    if (hitStopTimer <= 0) { hitStopTimer = 0; return 1; }
+    // 尾段 40% 平滑回到正常速度，否则停顿结束那一下会有"突然加速"的顿挫
+    var k = hitStopTimer / hitStopDur;
+    return hitStopScale + (1 - hitStopScale) * (1 - Math.min(1, k * 2.2));
+  }
+
+  // ------------------------------------------------------------
+  // 伤害飘字
+  //
+  // 为什么不用 HUD 的 showMessage：那是一条顶部公告，离命中点十几米远，
+  // 玩家（尤其是小孩）根本不会把"顶上一闪而过的字"和"我这一下打中了"联系起来。
+  // 数字必须长在被打的那只怪身上。
+  //
+  // 贴图按「文本 + 颜色」缓存：伤害数值种类有限，几十个键就能覆盖，
+  // 不会因为战斗频繁而反复生成 canvas。
+  // ------------------------------------------------------------
+  var _dmgTexCache = {};
+
+  function _damageTexture(text, colorCss) {
+    var key = text + '|' + colorCss;
+    if (_dmgTexCache[key]) return _dmgTexCache[key];
+    var W = 256, H = 128;
+    var c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    var g = c.getContext('2d');
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 76px "Arial Black", Arial, sans-serif';
+    // 描边 + 内填充：夜间场景背景很暗，纯色字会糊进去，必须有一圈深色边
+    g.lineWidth = 14;
+    g.strokeStyle = 'rgba(24,18,10,0.92)';
+    g.strokeText(text, W / 2, H / 2 + 4);
+    g.fillStyle = colorCss;
+    g.fillText(text, W / 2, H / 2 + 4);
+    var t = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
+    _dmgTexCache[key] = t;
+    return t;
+  }
+
+  function damageText(pos, text, opts) {
+    if (!window.scene || !window.camera) return;
+    opts = opts || {};
+    var col = opts.color || '#ffe9a8';
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: _damageTexture(String(text), col),
+      transparent: true,
+      depthTest: false,      // 穿墙也要看见：这是给玩家看的反馈，不是场景物件
+      depthWrite: false,
+      toneMapped: false
+    }));
+    sp.position.copy(pos);
+    var jitter = opts.jitter === undefined ? 0.45 : opts.jitter;
+    sp.position.x += (Math.random() - 0.5) * jitter;
+    sp.position.z += (Math.random() - 0.5) * jitter * 0.5;
+    if (opts.y !== undefined) sp.position.y += opts.y;
+
+    var base = opts.size || 0.9;
+    sp.scale.setScalar(base * 0.55);
+    sp.renderOrder = 999;
+
+    var total = opts.life || 0.72;
+    var rise = opts.rise === undefined ? 1.5 : opts.rise;
+    var startY = sp.position.y;
+    var vy0 = (opts.vel !== undefined) ? opts.vel : 3.2;
+
+    sp.userData = {
+      life: total,
+      update: function (o, dt) {
+        var t = prog(o, total);
+        // 先冲后停：初速度大、迅速减速，像被打飞出去的一行字
+        var d = 1 - Math.pow(1 - Math.min(1, t * 1.8), 2);
+        o.position.y = startY + rise * d;
+        // 弹一下再回落：0.0~0.25 拉大，之后收到 1.0
+        var pop = t < 0.22 ? (0.55 + t / 0.22 * 0.75) : Math.max(1.0, 1.30 - (t - 0.22) * 0.45);
+        o.scale.setScalar(base * pop);
+        // 后 45% 淡出
+        var a = t < 0.55 ? 1 : Math.max(0, (1 - t) / 0.45);
+        o.material.opacity = a;
+      }
+    };
+    push(sp);
+    return sp;
+  }
+
+  // ------------------------------------------------------------
   // 每帧推进：相机震动 + 点光衰减
   // ------------------------------------------------------------
   function tick(delta) {
@@ -511,6 +635,9 @@ VX.vfx = (function () {
     slashLines: slashLines,
     muzzle: muzzle,
     shake: shake,
+    hitStop: hitStop,
+    hitStopFactor: hitStopFactor,
+    damageText: damageText,
     tick: tick,
     offset: offset,
     arcRibbon: arcRibbon,

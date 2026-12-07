@@ -14,14 +14,16 @@
   <!-- 服务器会把这里的端口替换成实际监听端口（见 server.js 的静态文件处理）。
        前端推 WebSocket 地址时以它为准，避免页面经代理转发时 location.port 是代理端口。 -->
   <script>window.__SERVER_PORT__ = 3000;
-  window.__UI_BUILD__ = "10-19u";</script>
+  window.__UI_BUILD__ = "12-07a";</script>
 </head>
 
 <body>
 
   <!-- 版本标记：用来一眼确认浏览器加载的是不是最新代码。
-       如果看不到这一行，说明拿到了缓存里的旧页面，需要强制刷新。 -->
-  <div class="build-tag">UI build 10-29b</div>
+       如果看不到这一行，说明拿到了缓存里的旧页面，需要强制刷新。
+       连点 3 次这里可以打开/关闭帧率条（手机端没有键盘，只能给个隐蔽入口）。 -->
+  <div class="build-tag" id="build-tag">UI build 12-07a</div>
+  <div id="fps-meter" class="hidden">-- FPS</div>
 
   <!-- 加载 -->
   <div id="loading">
@@ -373,6 +375,10 @@
   <!-- 受击红晕层 -->
   <div id="hit-vignette"></div>
 
+  <!-- 被追赶的紧张感层（ThreatSystem 驱动 opacity） -->
+  <div id="threat-vignette"></div>
+  <div id="threat-alert">⚠️ 快跑！</div>
+
   <!-- 音频元素 -->
   <audio id="bgm" loop>
     <source src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" type="audio/wav">
@@ -442,6 +448,86 @@
       0%, 100% { opacity: 0.5; }
       50% { opacity: 1; }
     }
+
+    /* ============================================================
+       被追赶的紧张感层
+       ------------------------------------------------------------
+       三层叠在一起：边缘暗角（视野收窄）+ HUD 危险边框 + 顶部警示。
+       z-index 48 —— 必须低于 hit-vignette(50)，被打的红晕要能压过它。
+       暗角用 radial-gradient 而不是 canvas：纯 CSS 合成，零 JS 绘制成本，
+       每帧只改 opacity 一个属性（GPU 合成属性，不触发重排）。
+       ============================================================ */
+    #threat-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 48;
+      opacity: 0;
+      background: radial-gradient(ellipse 76% 70% at 50% 50%,
+        transparent 40%,
+        rgba(92, 0, 20, 0.30) 72%,
+        rgba(126, 0, 26, 0.74) 100%);
+      transition: opacity 80ms linear;
+      will-change: opacity;
+    }
+
+    /* HUD 危险态：四周内发光，心跳节奏呼吸 */
+    #hud.threat-danger {
+      animation: threat-danger-pulse 0.82s ease-in-out infinite;
+    }
+
+    @keyframes threat-danger-pulse {
+      0%, 100% { box-shadow: inset 0 0 34px 8px rgba(255, 46, 46, 0.24); }
+      50%      { box-shadow: inset 0 0 52px 16px rgba(255, 46, 46, 0.52); }
+    }
+
+    /* 顶部警示条：只在真正贴脸时出现，平时不占视觉 */
+    #threat-alert {
+      position: fixed;
+      /* 100px：单机时这里是空的，联机时刚好在顶部队列/血条下方 ——
+         放在 top:12px 会被联机玩家列表整个盖住，等于没做这条提示 */
+      top: 100px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      z-index: 49;
+      pointer-events: none;
+      padding: 5px 16px;
+      border-radius: 999px;
+      background: rgba(122, 0, 18, 0.82);
+      border: 1px solid rgba(255, 96, 96, 0.75);
+      color: #ffe3e3;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      opacity: 0;
+      transition: opacity 160ms ease, transform 160ms ease;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    }
+
+    #threat-alert.on {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* 帧率条：默认隐藏，连点右下角版本标记 3 次切换。
+       只给排查用，儿童玩家永远看不到它。 */
+    #fps-meter {
+      position: fixed;
+      /* 左上：右下角是攻击/技能大按钮，放那儿会被整个盖住 */
+      left: 10px;
+      top: 88px;
+      z-index: 60;
+      pointer-events: none;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.62);
+      color: #9fffc4;
+      font: 12px/1.5 ui-monospace, Consolas, monospace;
+      letter-spacing: 0.5px;
+      white-space: pre;
+    }
+
+    #fps-meter.hidden { display: none; }
   </style>
 
   <!-- Three.js -->
@@ -453,6 +539,8 @@
   <script src="src/visual/materials.js"></script>
   <script src="src/visual/anim.js"></script>
   <script src="src/visual/vfx.js"></script>
+  <!-- 后处理：光晕溢出（Bloom）+ 暗角。特效"发光"的关键一层，质量随帧率自动升降 -->
+  <script src="src/visual/postfx.js"></script>
 
   <!-- 游戏数据 -->
   <script src="src/scripts/game-data.js"></script>
@@ -504,6 +592,9 @@
   <script src="src/systems/MinimapSystem.js"></script>
   <script src="src/systems/JumpSystem.js"></script>
   <script src="src/systems/WeaponBar.js"></script>
+
+  <!-- 被追赶的紧张感：威胁评估 + 心跳/暗角/视野收窄/警示（详见文件头的分层说明） -->
+  <script src="src/systems/ThreatSystem.js"></script>
 
   <!-- Three.js场景建造（依赖main中的animate） -->
   <script src="src/scripts/game-scene.js"></script>
@@ -641,7 +732,31 @@
     // PWA: 注册 Service Worker
     // 注意：sw.js 曾是 cache-first 并缓存了 game.html，导致改完前端用户刷新也看不到更新。
     // 现已改为 HTML network-first，并在这里主动检查更新 + 新版本接管后自动刷新一次。
-    console.log('[奇迹森林] UI build 2026-10-29b');
+    console.log('[奇迹森林] UI build 2026-12-07a');
+
+    // 帧率条开关：连点右下角版本标记 3 次（手机端没有键盘，F3 那套用不了）。
+    // 状态存 localStorage，重启后保持 —— 排查性能时不用每次重新点。
+    (function initFpsToggle() {
+      var tag = document.getElementById('build-tag');
+      var meter = document.getElementById('fps-meter');
+      if (!tag || !meter) return;
+      var want = false;
+      try { want = localStorage.getItem('mf-fps') === '1'; } catch (e) { }
+      meter.classList.toggle('hidden', !want);
+      var taps = 0, lastTap = 0;
+      tag.addEventListener('click', function () {
+        var nowT = Date.now();
+        if (nowT - lastTap > 900) taps = 0;
+        lastTap = nowT;
+        taps++;
+        if (taps >= 3) {
+          taps = 0;
+          var on = meter.classList.contains('hidden');
+          meter.classList.toggle('hidden', !on);
+          try { localStorage.setItem('mf-fps', on ? '1' : '0'); } catch (e) { }
+        }
+      });
+    })();
 
     // Android WebView（UA 含 "; wv)"）里跳过 Service Worker：
     // App 壳已经用 Cache-Control: no-store 保证每次取最新，

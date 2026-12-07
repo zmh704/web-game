@@ -115,6 +115,13 @@ function initScene() {
   if (THREE.SRGBColorSpace !== undefined) renderer.outputColorSpace = THREE.SRGBColorSpace;
   document.body.appendChild(renderer.domElement);
 
+  // 后处理管线（光晕 + 暗角）。必须在 renderer 建好之后、第一次 render 之前初始化：
+  // 它持有自己的 RenderTarget，尺寸跟着 renderer 的 devicePixelRatio 走。
+  if (window.VX && VX.postfx) {
+    try { VX.postfx.init(renderer); } catch (e) { console.warn('[FX] postfx 初始化失败，退回原生渲染', e); }
+    if (typeof initFxQuality === 'function') { try { initFxQuality(); } catch (e) { } }
+  }
+
   clock = new THREE.Clock();
 
   // ============================================================
@@ -171,6 +178,15 @@ function initScene() {
 
   buildRoom();
   createPlayer();
+  // 地图自带出生点时以它为准（医院是走廊北端，不是沙漠那个"面朝飞船"的点）。
+  // 必须放在 createPlayer 之后 —— createPlayer 内部会按通用规则摆一次位置。
+  if (typeof HMAP !== 'undefined' && HMAP && HMAP.active && HMAP.spawn && typeof player !== 'undefined' && player) {
+    player.position.set(HMAP.spawn.x, groundY, HMAP.spawn.z);
+    player.rotation.y = HMAP.spawn.ry;
+    if (window.camera) {
+      camera.position.set(player.position.x, player.position.y + 3.2, player.position.z + 4.6);
+    }
+  }
   initPlayerAnimation();
 
   // 预热战斗特效层（提前建好复用点光源，见 VX.vfx.ensureLight）
@@ -238,6 +254,10 @@ function initScene() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    // 后处理的 RenderTarget 尺寸跟 renderer 的像素比绑定，必须一起重建
+    if (window.VX && VX.postfx) {
+      try { VX.postfx.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio()); } catch (e) { }
+    }
   });
   document.addEventListener('keydown', function (e) {
     keys[e.key.toLowerCase()] = true;
@@ -367,18 +387,25 @@ function updateMonsterHPBar() {
     }
   });
 
+  // 只在数值真的变了才写 DOM。
+  // 这里是每帧调用的：无条件写 style.width + textContent 会让浏览器每帧
+  // 重新计算这块文本的布局（textContent 会引起自动重排），手机上是白烧的
+  // 主线程时间 —— 而主线程越忙，触摸事件排队越久，"操作不跟手"就是这么来的。
   if (closest && closest.userData.active) {
     var t = closest.userData.type || {};
     var hp = closest.userData.hp || 0;
     var maxHp = t.hp || 100;
-    var pct = Math.max(0, (hp / maxHp * 100));
-    fillEl.style.width = pct + '%';
-    if (labelEl) labelEl.textContent = (t.name || '怪物') + '  ' + Math.ceil(hp) + '/' + maxHp;
-    monsterHpEl.style.display = 'block';
+    var pct = Math.round(Math.max(0, (hp / maxHp * 100)));
+    var label = (t.name || '怪物') + '  ' + Math.ceil(hp) + '/' + maxHp;
+    if (pct !== _hpBarPct) { _hpBarPct = pct; fillEl.style.width = pct + '%'; }
+    if (labelEl && label !== _hpBarLabel) { _hpBarLabel = label; labelEl.textContent = label; }
+    if (_hpBarShown !== 1) { _hpBarShown = 1; monsterHpEl.style.display = 'block'; }
   } else {
-    monsterHpEl.style.display = 'none';
+    if (_hpBarShown !== 0) { _hpBarShown = 0; monsterHpEl.style.display = 'none'; }
   }
 }
+
+var _hpBarPct = -1, _hpBarLabel = '', _hpBarShown = -1;
 
 // 导出到全局
 window.initScene = initScene;

@@ -433,6 +433,98 @@ var AudioMgr = {
     o.stop(ctx.currentTime + 1.0); vib.stop(ctx.currentTime + 1.0);
   },
 
+  // ============================================================
+  // 被追赶的氛围音（ThreatSystem 调用）
+  //
+  // 三条设计约束写在代码里，改数值前先看：
+  //   1. 全部"渐入"，没有起始爆点 —— 儿童向游戏里突然的巨响是惊吓，不是紧张
+  //   2. 心跳音量上限 0.24 —— 必须还能听清家长说话
+  //   3. 常驻节点只建一次（rumble），每次新建 oscillator 会在最关键的那一帧
+  //      上产生几毫秒的音频线程阻塞，手感上就是"卡了一下"
+  // ============================================================
+
+  /** 心跳：两下低频脉冲，"咚—咚"。频率由调用方按威胁等级算好 */
+  playHeartbeat: function (vol) {
+    if (!this.enabled || !this.ctx) return;
+    var ctx = this.ctx;
+    var v = Math.max(0.01, Math.min(0.24, vol === undefined ? 0.12 : vol));
+    var t0 = ctx.currentTime + 0.004;
+    for (var i = 0; i < 2; i++) {
+      var at = t0 + i * 0.132;
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      // 62Hz → 36Hz 下滑：真实心音是"砰"（高频撞击）接"咚"（低频排空），
+      // 下滑比固定频率更像心跳，也更不容易被 BGM 盖住
+      o.frequency.setValueAtTime(62, at);
+      o.frequency.exponentialRampToValueAtTime(36, at + 0.085);
+      var amp = v * (i === 0 ? 1 : 0.68);   // 第二下略轻
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(amp, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.165);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(at); o.stop(at + 0.19);
+    }
+  },
+
+  /** 急促喘息：甩掉怪物之后的那口气 —— 张力必须有释放，否则玩家只记住了累 */
+  playBreath: function (vol, dur) {
+    if (!this.enabled || !this.ctx) return;
+    var ctx = this.ctx;
+    if (!this._noiseBuf) {
+      // 白噪声缓存 1 秒：每次逃亡都新建 buffer 会在紧张时刻多一次 GC 抖动
+      var n = Math.floor(ctx.sampleRate * 1.0);
+      var b = ctx.createBuffer(1, n, ctx.sampleRate);
+      var d = b.getChannelData(0);
+      for (var i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+      this._noiseBuf = b;
+    }
+    var v = vol === undefined ? 0.16 : vol;
+    var now = ctx.currentTime + 0.01;
+    // 三口气，间隔越来越短 —— 刚停下时喘得急，慢慢平复
+    var breaths = [[0, 0.44], [0.56, 0.36], [1.04, 0.30]];
+    for (var bi = 0; bi < breaths.length; bi++) {
+      var t = now + breaths[bi][0];
+      var len = breaths[bi][1];
+      var src = ctx.createBufferSource();
+      src.buffer = this._noiseBuf;
+      var f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(560, t);
+      f.frequency.exponentialRampToValueAtTime(260, t + len);
+      f.Q.value = 0.85;
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(v * (bi === 0 ? 1 : 0.78), t + 0.09);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      src.connect(f); f.connect(g); g.connect(ctx.destination);
+      src.start(t); src.stop(t + len + 0.04);
+    }
+  },
+
+  /**
+   * 低频 rumble：level 0..1 连续调节。
+   * 常驻两个振荡器，只改 gain —— 这层压力要"感觉到"而不是"听到"，
+   * 所以在 90Hz 低通之后几乎听不出音高，只有一个胸口的闷响。
+   */
+  setThreatRumble: function (level) {
+    if (!this.enabled || !this.ctx) return;
+    var ctx = this.ctx;
+    if (!this._rumbleGain) {
+      var o1 = ctx.createOscillator(), o2 = ctx.createOscillator();
+      var f = ctx.createBiquadFilter(), g = ctx.createGain();
+      o1.type = 'sawtooth'; o1.frequency.value = 41;
+      o2.type = 'sine'; o2.frequency.value = 27.5;
+      f.type = 'lowpass'; f.frequency.value = 88; f.Q.value = 0.6;
+      g.gain.value = 0;
+      o1.connect(f); o2.connect(f); f.connect(g); g.connect(ctx.destination);
+      o1.start(); o2.start();
+      this._rumbleGain = g;
+    }
+    var target = Math.max(0, Math.min(1, level)) * 0.15;
+    // setTargetAtTime 做平滑，避免阈值穿越时出现"啪"的一下台阶
+    this._rumbleGain.gain.setTargetAtTime(target, ctx.currentTime, 0.3);
+  },
+
   // 恐怖低语声
   playWhisper: function (vol) {
     if (this.useRealAudio && this.playRealAudio('whisper', vol)) return;

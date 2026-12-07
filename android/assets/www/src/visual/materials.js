@@ -324,15 +324,27 @@ VX.materials = {
   },
 
   // 发光体（自发光但不受光）
-  glow: function (color, opacity, additive) {
+  //
+  // toneMapped=false 是这里最关键的一行：默认的 MeshBasicMaterial 会被
+  // ACES 色调映射压一道（夜景曝光 0.72），一个 opacity 0.3 的橙色光环
+  // 最终只剩 0.2 左右的亮度 —— 这就是技能光环"看得见但没存在感"的原因。
+  // 关掉 tone mapping 后它按原值输出，再交给 postfx 的光晕层处理。
+  //
+  // additive 时额外乘 gain：加色发光体的语义就是"光"，在 half-float
+  // 渲染路径下超过 1.0 的部分会被后处理抽出来做成真的光晕。非加色
+  // （半透明面板类）保持原亮度，避免把整块面板烧白。
+  glow: function (color, opacity, additive, hdrGain) {
+    var gain = hdrGain === undefined ? (additive ? 1.6 : 1.0) : hdrGain;
+    var col = (gain === 1.0) ? color : new THREE.Color(color).multiplyScalar(gain);
     var m = new THREE.MeshBasicMaterial({
-      color: color,
+      color: col,
       transparent: true,
       opacity: opacity === undefined ? 0.5 : opacity,
       side: THREE.DoubleSide
     });
     if (additive) m.blending = THREE.AdditiveBlending;
     m.depthWrite = false;
+    m.toneMapped = false;
     return m;
   },
 

@@ -69,12 +69,12 @@ var hmTex = {
     g.fillRect(0, 0, S, S);
 
     // 霉斑：从上往下的暗色晕染
-    M._spots(g, S, 16, ['#3f463c', '#4a4f44'], 0.30, 16, 58, true);
+    M._spots(g, S, 30, ['#333b33', '#3f463c', '#4a4f44'], 0.44, 14, 66, true);
     // 顶部水渍竖纹
-    for (var i = 0; i < 22; i++) {
+    for (var i = 0; i < 34; i++) {
       var x = Math.random() * S;
       var len = 30 + Math.random() * 130;
-      g.strokeStyle = 'rgba(48,54,45,' + (0.10 + Math.random() * 0.16) + ')';
+      g.strokeStyle = 'rgba(40,46,38,' + (0.14 + Math.random() * 0.22) + ')';
       g.lineWidth = 1 + Math.random() * 4;
       g.beginPath();
       g.moveTo(x, 0);
@@ -82,7 +82,7 @@ var hmTex = {
       g.stroke();
     }
     // 剥落：露出灰底
-    for (var k = 0; k < 10; k++) {
+    for (var k = 0; k < 18; k++) {
       var px = Math.random() * S, py = Math.random() * S * 0.6;
       g.fillStyle = 'rgba(120,118,110,' + (0.25 + Math.random() * 0.3) + ')';
       g.beginPath();
@@ -101,7 +101,7 @@ var hmTex = {
         var shade = 0.92 + Math.random() * 0.16;
         g.fillStyle = 'rgba(' + Math.round(150 * shade) + ',' + Math.round(156 * shade) + ',' + Math.round(142 * shade) + ',1)';
         g.fillRect(cc * tw + 1, tileTop + r * th + 1, tw - 2, th - 2);
-        if (Math.random() > 0.9) {
+        if (Math.random() > 0.78) {
           g.fillStyle = 'rgba(70,72,60,0.35)';
           g.fillRect(cc * tw + 1, tileTop + r * th + 1, tw - 2, th - 2);
         }
@@ -429,8 +429,13 @@ function buildHospital() {
     var k = Math.max(0.5, Math.round(len * 2) / 2);
     var key = k + '_' + h.toFixed(1);
     if (wallTileCache[key]) return wallTileCache[key];
+    var _wt = hmTex.wall(k / HMAP.WALL_TILE, h / HMAP.WALL_TILE);
     var mat = new THREE.MeshStandardMaterial({
-      map: hmTex.wall(k / HMAP.WALL_TILE, h / HMAP.WALL_TILE),
+      map: _wt,
+      // 同一张贴图兼职高度图：瓷砖的勾缝在掠射角下会真的凹下去，
+      // 这是"看起来像贴了壁纸"和"看起来是砌出来的墙"的差别，成本为 0
+      bumpMap: _wt,
+      bumpScale: 0.035,
       roughness: 0.9,
       metalness: 0.02
     });
@@ -438,17 +443,21 @@ function buildHospital() {
     return mat;
   };
 
+  var _ceilT = hmTex.ceiling(14);
   var ceilingMat = new THREE.MeshStandardMaterial({
-    map: hmTex.ceiling(14), roughness: 0.95, metalness: 0
+    map: _ceilT, bumpMap: _ceilT, bumpScale: 0.03, roughness: 0.95, metalness: 0
   });
+  var _floorCT = hmTex.floor(34);
   var floorCorridorMat = new THREE.MeshStandardMaterial({
-    map: hmTex.floor(18), roughness: 0.86, metalness: 0.02
+    map: _floorCT, bumpMap: _floorCT, bumpScale: 0.04, roughness: 0.86, metalness: 0.02
   });
+  var _floorRT = hmTex.floor(17);
   var floorRoomMat = new THREE.MeshStandardMaterial({
-    map: hmTex.floor(9), roughness: 0.88, metalness: 0.02
+    map: _floorRT, bumpMap: _floorRT, bumpScale: 0.04, roughness: 0.88, metalness: 0.02
   });
+  var _roofT = hmTex.concrete(16);
   var roofMat = new THREE.MeshStandardMaterial({
-    map: hmTex.concrete(16), roughness: 0.96, metalness: 0
+    map: _roofT, bumpMap: _roofT, bumpScale: 0.05, roughness: 0.96, metalness: 0
   });
 
   HMAP.mats = {
@@ -470,7 +479,10 @@ function buildHospital() {
     paint: M.std(0x9aa396, { rough: 0.86 }),
     sheet: M.cloth(0xd8dbd0),
     sheetDirty: M.cloth(0xa8ab9c),
-    dark: M.std(0x22271f, { rough: 0.8 }),
+    // 提亮一档 + 一点自发光：0x22271f 在夜视里是"纯黑洞"——
+    // 担架垫、布帘这类大块暗色面躺在地上时，玩家第一反应是"渲染坏了"。
+    // 不是要把它照亮，只是让它在暗处仍有形体（能看出是块垫子而不是空洞）。
+    dark: M.std(0x30352d, { rough: 0.82, emissive: 0x10140f, emissiveIntensity: 0.55 }),
     glass: M.std(0x2a3a32, { rough: 0.16, metal: 0.2, transparent: true, opacity: 0.55 }),
     lightOn: M.std(0xf2ffe8, { rough: 0.35, emissive: 0xdfffd0, emissiveIntensity: 1.5 }),
     lightOff: M.std(0x6a736a, { rough: 0.6 }),
@@ -480,6 +492,7 @@ function buildHospital() {
 
   buildHospitalFloors();
   buildHospitalWalls();
+  buildHospitalCeilingDetail();
   buildHospitalDoors();
   buildHospitalStairs();
   buildHospitalRoof();
@@ -493,6 +506,7 @@ function buildHospital() {
   }
   buildHospitalLights();
   buildHospitalDecals();
+  buildHospitalDust();
   createHospitalHelicopter();
 
   // ---------- 静态矩阵冻结 ----------
@@ -526,11 +540,13 @@ function buildHospital() {
   // 门开着的时候怪物也能过 → 交给 monsterNavDir 的医院分支处理
   window.HMAP = HMAP;
   window.isHospitalMap = isHospitalMap;
-  // 把出生点从"虚空"挪到医院走廊（默认 (0,0,-6) 正好在竖向走廊里）
-  if (typeof player !== 'undefined' && player) {
-    player.position.set(0, 0, -6);
-    player.rotation.y = Math.PI;
-  }
+  // 出生点记在地图上，由 initScene 在 createPlayer() 之后应用。
+  //
+  // 这里原来直接写 player.position.set(0,0,-6)，但 buildRoom() 比 createPlayer()
+  // 先跑 —— 于是 createPlayer 里那句 root.position.set(0, groundY, 11)（沙漠出生点）
+  // 又把医院的位置覆盖掉了。结果是医院玩家站在 z=11（急诊室门口），
+  // 而不是设计的走廊北端 z=-6。两套地图各有自己的出生点，必须分开记。
+  HMAP.spawn = { x: 0, z: -6, ry: Math.PI };
   console.log('[Hospital] 医院地图构建完成，墙体 ' + HMAP.wallList.length + ' 段，门 ' + HMAP.doors.length + ' 扇');
 }
 
@@ -635,6 +651,141 @@ function buildHospitalWalls() {
 }
 
 // ---------- 门 ----------
+// ============================================================
+// 天花板细节：吊顶横梁 + 沿墙管线 + 支架
+//
+// 为什么值得单独做一件事：医院最"没做完"的地方其实是头顶。
+// 水泥楼板是一整块平板，走廊两边是到顶的瓷砖墙，玩家一抬头就是
+// 一片纯色 —— 空间立刻变成"几堵墙围起来的盒子"，之前所有贴图和家具
+// 的细节都被这个空旷的顶盖抵消掉了。
+//
+// 真实的老医院天花板一定有线：吊顶龙骨（横梁）、检修管线、灯具支架。
+// 这三样东西提供了**纵向的重复节奏**，走廊一下子就有了"长度"和"幽深"。
+//
+// 性能：横梁/支架各用 1 个 InstancedMesh，管线按走向各 1 条长圆柱，
+// 整件事总共 +4 个 draw call。
+// ============================================================
+function buildHospitalCeilingDetail() {
+  var M = HMAP.mats;
+  var B = HMAP.B, CW = HMAP.CW, WH = HMAP.WH, RB = B - 0.4;
+
+  // ---------- 1. 吊顶横梁（垂直于走廊走向） ----------
+  var beamMat = M.std(0x555b52, { rough: 0.92 });
+  var beamGeo = new THREE.BoxGeometry(CW * 2 - 0.2, 0.16, 0.22);
+  var beamsZ = [];   // 竖向走廊：横梁沿 x 方向铺开，排布在 z 上
+  for (var z = -RB + 3; z <= RB - 3; z += 6) beamsZ.push(z);
+  var beamsX = [];   // 横向走廊：横梁沿 z 方向铺开，排布在 x 上
+  for (var x = -RB + 3; x <= RB - 3; x += 6) {
+    if (Math.abs(x) < CW + 1) continue;   // 和竖向走廊的横梁重叠，跳过
+    beamsX.push(x);
+  }
+
+  var total = beamsZ.length + beamsX.length;
+  var beams = new THREE.InstancedMesh(beamGeo, beamMat, total);
+  var dummy = new THREE.Object3D();
+  var bi = 0;
+  beamsZ.forEach(function (bz) {
+    dummy.position.set(0, WH - 0.08, bz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    beams.setMatrixAt(bi++, dummy.matrix);
+  });
+  beamsX.forEach(function (bx) {
+    dummy.position.set(bx, WH - 0.08, 0);
+    dummy.rotation.set(0, Math.PI / 2, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    beams.setMatrixAt(bi++, dummy.matrix);
+  });
+  beams.instanceMatrix.needsUpdate = true;
+  beams.castShadow = false;
+  scene.add(beams);
+
+  // ---------- 2. 沿墙管线 ----------
+  // 竖向管走走廊两侧（贴墙、在 y≈2.62），横向管走横走廊的墙。
+  // 用 1 条长圆柱代替一段段拼，成本 1 个 draw call。
+  var pipeMat = M.std(0x6b6f64, { rough: 0.55, metal: 0.35 });
+  var pipeR = 0.065;
+  // 2.88 —— 必须高过门牌（门牌在门高 2.15 + 0.42 ≈ 2.57，牌面占 2.43~2.72）。
+  // 原来放在 2.62，直径 0.13 的管子正好从门牌正中穿过去，
+  // 走廊里每个房间门上方都挂着一根横杠，把字挡掉一半。
+  // 贴着天花板走也符合"老建筑明管"的样子，比让管子悬在门洞前面更像回事。
+  var pipeY = 2.88;
+
+  function pipeZ(px, z0, z1) {
+    var len = Math.abs(z1 - z0);
+    var p = new THREE.Mesh(new THREE.CylinderGeometry(pipeR, pipeR, len, 8), pipeMat);
+    p.position.set(px, pipeY, (z0 + z1) / 2);
+    p.rotation.x = Math.PI / 2;
+    scene.add(p);
+    return p;
+  }
+  function pipeX(pz, x0, x1) {
+    var len = Math.abs(x1 - x0);
+    var p = new THREE.Mesh(new THREE.CylinderGeometry(pipeR, pipeR, len, 8), pipeMat);
+    p.position.set((x0 + x1) / 2, pipeY + 0.14, pz);
+    p.rotation.z = Math.PI / 2;
+    scene.add(p);
+    return p;
+  }
+  // 竖向走廊：贴着 x=±CW 的墙走两段（南北各一段，中段给横走廊让开）
+  pipeZ(-CW + 0.22, -RB, -CW - 1.2);
+  pipeZ(-CW + 0.22, CW + 1.2, RB);
+  pipeZ(CW - 0.22, -RB, -CW - 1.2);
+  pipeZ(CW - 0.22, CW + 1.2, RB);
+  // 横向走廊：贴着 z=±CW 的墙
+  pipeX(-CW + 0.22, -RB, -CW - 1.2);
+  pipeX(-CW + 0.22, CW + 1.2, RB);
+  pipeX(CW - 0.22, -RB, -CW - 1.2);
+  pipeX(CW - 0.22, CW + 1.2, RB);
+
+  // ---------- 3. 管道支架（每 4 米一个卡箍） ----------
+  var clampGeo = new THREE.BoxGeometry(0.10, 0.22, 0.10);
+  var clampMat = M.std(0x4c5148, { rough: 0.8, metal: 0.2 });
+  var clampCount = 0;
+  for (var cz = -RB; cz <= RB; cz += 4) if (Math.abs(cz) > CW + 1.2) clampCount += 2;
+  for (var cx = -RB; cx <= RB; cx += 4) if (Math.abs(cx) > CW + 1.2) clampCount += 2;
+  var clamps = new THREE.InstancedMesh(clampGeo, clampMat, Math.max(1, clampCount));
+  var ci = 0;
+  for (var z2 = -RB; z2 <= RB; z2 += 4) {
+    if (Math.abs(z2) <= CW + 1.2) continue;
+    [-CW + 0.22, CW - 0.22].forEach(function (px) {
+      if (ci >= clamps.count) return;
+      dummy.position.set(px, pipeY + 0.06, z2);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      clamps.setMatrixAt(ci++, dummy.matrix);
+    });
+  }
+  for (var x2 = -RB; x2 <= RB; x2 += 4) {
+    if (Math.abs(x2) <= CW + 1.2) continue;
+    [-CW + 0.22, CW - 0.22].forEach(function (pz) {
+      if (ci >= clamps.count) return;
+      dummy.position.set(x2, pipeY + 0.20, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      clamps.setMatrixAt(ci++, dummy.matrix);
+    });
+  }
+  clamps.instanceMatrix.needsUpdate = true;
+  scene.add(clamps);
+
+  // ---------- 4. 天花板破损：缺口 + 掉落的天花板瓦片 ----------
+  // 这些是 2D 贴片，不参与碰撞，纯粹破坏"平板一块"的规整感
+  var holeMat = M.std(0x0d100c, { rough: 1.0, side: THREE.DoubleSide });
+  var holes = [[-2.2, -24], [1.8, 4], [-1.4, 30], [2.6, -44]];
+  holes.forEach(function (hp) {
+    var hole = new THREE.Mesh(new THREE.PlaneGeometry(1.2 + Math.random() * 0.9, 0.9 + Math.random() * 0.7), holeMat);
+    hole.rotation.x = Math.PI / 2;
+    hole.rotation.z = Math.random() * Math.PI;
+    hole.position.set(hp[0], WH - 0.01, hp[1]);
+    scene.add(hole);
+  });
+}
+
 function buildHospitalDoors() {
   var M = HMAP.mats;
   var doorTex = hmTex.door();
@@ -1352,9 +1503,14 @@ function buildHospitalProps() {
 
   // ---------- 水坑 ----------
   function puddle(x, z, r) {
+    // 原来是 metalness 0.5 / roughness 0.06 —— 一个近乎镜面的金属片。
+    // 而金属只反射环境、不吃漫反射，这里的 IBL 强度又被压到 0.16，
+    // 于是它在暗走廊里反射不到任何东西 = **纯黑椭圆**，看起来像地上破了个洞。
+    // 地面的积水本来该是被灯照亮、带一点冷色反光的东西：
+    // 降金属感、给一点粗糙度、基色提亮，它才会读成"一滩水"。
     var mat = new THREE.MeshStandardMaterial({
-      color: 0x1a2a22, roughness: 0.06, metalness: 0.5,
-      transparent: true, opacity: 0.72
+      color: 0x2b3d34, roughness: 0.24, metalness: 0.12,
+      transparent: true, opacity: 0.66
     });
     var p = new THREE.Mesh(new THREE.CircleGeometry(r, 16), mat);
     p.rotation.x = -Math.PI / 2;
@@ -2306,6 +2462,120 @@ function buildHospitalProps() {
   var tippedBed = bed(-2.4, -44, 0.3, true);
   tippedBed.rotation.z = 1.35;
   tippedBed.position.y = 0.5;
+
+  // ---------- 走廊中段的"生活痕迹" ----------
+  // 走廊有 10 米宽（这是关卡尺度决定的，改墙会牵动所有房间和刷怪点），
+  // 所以两侧靠墙摆东西还不够 —— 中段仍然空得像仓库。
+  // 这几件是横向铺开的，把视线从"一条笔直的通道"切成"有东西要绕开的路"。
+  trolley(-0.8, -38, 0.9);
+  trashBin(1.6, -34);
+  papers(-0.4, -34, 7);
+  bioBin(2.2, -16);
+  gurney(-1.6, -4, Math.PI / 2 + 0.08, true);
+  trolley(1.2, 30, -0.6);
+  papers(0.6, 30, 6);
+  stretcherWall(-1.2, 16, 1.2);
+  trashBin(-1.8, 36);
+  ivStand(1.9, 42);
+  // 横向走廊也补几件，否则从竖向走廊拐过去是另一个空盒子
+  trolley(-16, 1.4, Math.PI / 2);
+  trashBin(-33, 1.2);
+  papers(-20, -1.2, 6);
+  bioBin(14, -1.6);
+}
+
+// ============================================================
+// 空气中的浮尘
+//
+// 废弃医院最便宜、也最有效的氛围道具：一束光柱里飘着灰。
+// 它做的是"这里很久没人来过"这件事 —— 比再加十件家具都管用，
+// 而且成本只有 1 个 draw call（420 个点一次画完）。
+//
+// 实现上把粒子云挂在相机脚下（每帧横向跟随），粒子在局部空间里
+// 缓慢下落 + 左右摆动；落到地板就回到天花板重新飘。
+// 这样无论玩家走到哪儿，身边的空气都是"有灰的"，不会出现
+// "走过某条线之后空气突然变干净"的破绽。
+// ============================================================
+var HMAP_DUST = { root: null, geo: null, pos: null, vel: null, count: 0, phase: null };
+
+function buildHospitalDust() {
+  if (HMAP_DUST.root) return HMAP_DUST.root;
+  var N = 520;
+  var pos = new Float32Array(N * 3);
+  var vel = new Float32Array(N * 3);
+  var phase = new Float32Array(N);
+  for (var i = 0; i < N; i++) {
+    pos[i * 3] = (Math.random() - 0.5) * 18;
+    pos[i * 3 + 1] = Math.random() * 3.1 + 0.15;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * 18;
+    vel[i * 3] = (Math.random() - 0.5) * 0.07;
+    vel[i * 3 + 1] = -(0.015 + Math.random() * 0.05);
+    vel[i * 3 + 2] = (Math.random() - 0.5) * 0.07;
+    phase[i] = Math.random() * Math.PI * 2;
+  }
+
+  // 软圆点贴图（同星点的做法：默认方点会变成一堆小方块）
+  var dc = document.createElement('canvas');
+  dc.width = dc.height = 32;
+  var dg = dc.getContext('2d');
+  var drad = dg.createRadialGradient(16, 16, 0, 16, 16, 16);
+  drad.addColorStop(0, 'rgba(255,255,255,0.95)');
+  drad.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+  drad.addColorStop(1, 'rgba(255,255,255,0)');
+  dg.fillStyle = drad;
+  dg.fillRect(0, 0, 32, 32);
+  var dtex = new THREE.CanvasTexture(dc);
+  if (THREE.SRGBColorSpace !== undefined) dtex.colorSpace = THREE.SRGBColorSpace;
+
+  HMAP_DUST.geo = new THREE.BufferGeometry();
+  HMAP_DUST.geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  var mat = new THREE.PointsMaterial({
+    size: 0.075,
+    sizeAttenuation: true,
+    map: dtex,
+    color: 0xdfe8d8,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  mat.toneMapped = false;
+
+  var pts = new THREE.Points(HMAP_DUST.geo, mat);
+  pts.frustumCulled = false;
+  HMAP_DUST.root = pts;
+  HMAP_DUST.pos = pos;
+  HMAP_DUST.vel = vel;
+  HMAP_DUST.phase = phase;
+  HMAP_DUST.count = N;
+  scene.add(pts);
+  return pts;
+}
+
+function updateHospitalDust(delta, time) {
+  var D = HMAP_DUST;
+  if (!D.root) return;
+  if (typeof camera === 'undefined' || !camera) return;
+
+  // 粒子云跟着相机走（只在水平面跟随，垂直不动）
+  D.root.position.set(camera.position.x, 0, camera.position.z);
+
+  var pos = D.pos, vel = D.vel, ph = D.phase, n = D.count;
+  var t = time || 0;
+  for (var i = 0; i < n; i++) {
+    var i3 = i * 3;
+    pos[i3] += (vel[i3] + Math.sin(t * 0.6 + ph[i]) * 0.05) * delta;
+    pos[i3 + 1] += vel[i3 + 1] * delta;
+    pos[i3 + 2] += (vel[i3 + 2] + Math.cos(t * 0.5 + ph[i] * 1.7) * 0.05) * delta;
+
+    if (pos[i3 + 1] < 0.08) {
+      // 落地 → 回到天花板重新飘（顺手换个横向位置，避免形成一个"循环雨幕"）
+      pos[i3 + 1] = 3.1 + Math.random() * 0.3;
+      pos[i3] = (Math.random() - 0.5) * 18;
+      pos[i3 + 2] = (Math.random() - 0.5) * 18;
+    }
+  }
+  D.geo.attributes.position.needsUpdate = true;
 }
 
 // 血迹贴片材质（缓存）
@@ -2358,32 +2628,55 @@ function buildHospitalLights() {
   // 室内底光：医院是全封闭楼板，天光一点都进不来。
   // 只靠几盏点光 + 手电筒的话，关灯瞬间是"纯黑"而不是"很暗"——
   // 玩家会以为渲染挂了。这里补一层冷绿环境光，保证能看清墙和地。
-  var amb = new THREE.AmbientLight(0x4a5a50, 0.92);
+  // 数值说明（这是这一版最重要的改动）：
+  // 原来环境光 0.92 + 半球 0.55 + 一盏不肯落地的"室内月光" 0.95 同时存在，
+  // 等于给整个医院打了一层均匀的白光 —— 每面墙、每张床、每个角落地亮度都一样，
+  // 物体的体积感全部消失，看起来就是"一堆贴着瓷砖的盒子"。
+  // 砍到现在的量级后，亮度由走廊灯管的点光主导：灯下亮、灯与灯之间暗，
+  // 才有走廊纵深和压迫感；同时也让手电筒重新变成"能主动照亮一块地方"的工具。
+  var amb = new THREE.AmbientLight(0x424e46, 0.58);
   scene.add(amb);
-  var indoorHemi = new THREE.HemisphereLight(0x86a894, 0x232b26, 0.55);
+  var indoorHemi = new THREE.HemisphereLight(0x7e9c8c, 0x1a201c, 0.26);
   indoorHemi.position.set(0, 3, 0);
   scene.add(indoorHemi);
 
   // 医院专用的"月光"：屋顶是露天的，没有这盏的话天台就是一块纯黑。
   // 不开阴影（阴影只会让室内更黑，而室内本来就照不进来）。
-  var moon = new THREE.DirectionalLight(0x9fc0e0, 0.95);
+  // 只留一点点，让屋顶/天台有一点月色。原来给 0.95 时，
+  // 因为平行光不投影、天花板也不参与遮挡计算，它**直接照进了室内**，
+  // 是"室内怎么调都不够暗"的真正原因之一。
+  var moon = new THREE.DirectionalLight(0x9fc0e0, 0.20);
   moon.position.set(-24, 34, 18);
   scene.add(moon);
 
   // 灯管（吊装），部分不亮
   function tube(x, z, lit) {
     var g = new THREE.Group();
-    var housing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 1.5), M.steelDark);
+    var housing = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 1.9), M.steelDark);
     g.add(housing);
-    var lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 1.4), lit ? M.lightOn : M.lightOff);
-    lamp.position.y = -0.08;
+    // 灯管本体用加色材质而不是"受光材质 + emissive"：
+    // 后者在环境光被压到 0.18 之后几乎读不出来，天花板上就只剩一根灰棒子，
+    // 玩家根本看不出"这里有灯"。加色材质是自发光语义，暗场里永远比周围亮。
+    var lampMat = lit ? M.glow(0xe8ffd0, 0.95, true) : M.lightOff;
+    var lamp = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 1.76), lampMat);
+    lamp.position.y = -0.09;
     g.add(lamp);
-    g.position.set(x, HMAP.WH - 0.16, z);
+    // 灯管挂件下移，避开新加的吊顶横梁（横梁底面在 WH-0.16）
+    g.position.set(x, HMAP.WH - 0.28, z);
     scene.add(g);
     if (lit) {
-      var glow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.4), M.glow(0xd9ffbe, 0.10, true));
-      glow.rotation.x = Math.PI / 2;
-      glow.position.set(x, HMAP.WH - 0.2, z);
+      // 灯罩柔光：贴着灯管的一小层，只负责"这根灯管在发光"。
+      // 第一版给成 1 米宽的大盒子，玩家走到正下方时它会糊满半个屏幕，
+      // 而且加色材质被后处理放大后就是一块纯白光斑 —— 必须做小做淡。
+      var hood = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.15, 1.85), M.glow(0xd9ffbe, 0.10, true));
+      hood.position.set(x, HMAP.WH - 0.32, z);
+      scene.add(hood);
+      // 地面光池：灯下那滩亮，是走廊里最有用的"位置感"信息 ——
+      // 它告诉玩家自己走在哪一盏灯下面。放在地上，不是吊在天花板上
+      // （水平面片吊在 2.9 米处，从下面看是几乎侧对的，等于白建）。
+      var glow = new THREE.Mesh(new THREE.PlaneGeometry(5.0, 3.6), M.glow(0xd9ffbe, 0.13, true));
+      glow.rotation.x = -Math.PI / 2;
+      glow.position.set(x, 0.035, z);
       scene.add(glow);
     }
     HMAP.fixtures.push({ group: g, lamp: lamp, lit: !!lit });
@@ -2401,17 +2694,36 @@ function buildHospitalLights() {
 
   // 真正带光照的只有 5 盏：多光源在手机上很贵，其余靠自发光读感
   var lightSpots = [
-    { x: 0, z: -30, color: 0xcfe8b8, intensity: 1.05, dist: 20 },
-    { x: 0, z: -12, color: 0xcfe8b8, intensity: 1.05, dist: 20 },
-    { x: 0, z: 14, color: 0xcfe8b8, intensity: 1.0, dist: 20 },
-    { x: 0, z: 36, color: 0xcfe8b8, intensity: 0.95, dist: 18 },
-    { x: 26, z: 0, color: 0xcfe8b8, intensity: 0.85, dist: 18 }
+    { x: 0, z: -30, color: 0xd8f0c4, intensity: 3.2, dist: 17 },
+    { x: 0, z: -12, color: 0xd8f0c4, intensity: 3.2, dist: 17 },
+    { x: 0, z: 14, color: 0xd8f0c4, intensity: 3.0, dist: 17 },
+    { x: 0, z: 36, color: 0xd8f0c4, intensity: 2.8, dist: 16 },
+    { x: 26, z: 0, color: 0xd8f0c4, intensity: 2.8, dist: 16 }
   ];
   lightSpots.forEach(function (s, i) {
     var pl = new THREE.PointLight(s.color, s.intensity, s.dist, 2);
     pl.position.set(s.x, HMAP.WH - 0.35, s.z);
     scene.add(pl);
     HMAP.lights.push({ light: pl, base: s.intensity, phase: Math.random() * 10, mode: i === 4 ? 'flicker' : 'pulse' });
+  });
+
+  // ---------- 房间应急灯 ----------
+  // 只在视觉上"点一盏灯"，不增加真实光源。
+  //
+  // 走廊的 5 盏点光覆盖不到 8 个房间，房间深处会黑到看不见家具
+  // （玩家第一反应是"游戏坏了"）。但在手机上再堆 8 盏 PointLight，
+  // 前向渲染的成本是整场级别的 —— 所以这里用的是"假光"：
+  // 天花板一个自发光灯罩 + 地面一个加色光池，配合环境光把人眼骗过去，
+  // 实际光照一点没多。房间的亮度仍然低于走廊，压迫感保留。
+  (HMAP.rooms || []).forEach(function (rm) {
+    var cx = (rm.x0 + rm.x1) / 2, cz = (rm.z0 + rm.z1) / 2;
+    var hood = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.13, 1.6), M.glow(0xbfe0c8, 0.08, true));
+    hood.position.set(cx, HMAP.WH - 0.34, cz);
+    scene.add(hood);
+    var pool = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 5.0), M.glow(0xbfe0c8, 0.09, true));
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(cx, 0.035, cz);
+    scene.add(pool);
   });
 
   // 应急指示灯（绿色，常亮，靠自发光）
@@ -2690,7 +3002,7 @@ function hospitalSnapOpen(x, z, r) {
   var rr = (r === undefined) ? 0.9 : r;
   for (var ring = 1; ring <= 16; ring++) {
     var rad = ring * 1.1;
-    for (var k = 0; k < 10; k++) {
+    for (var k = 0; k < 18; k++) {
       var ang = (k / 10) * Math.PI * 2 + ring * 0.37;
       var nx = x + Math.cos(ang) * rad;
       var nz = z + Math.sin(ang) * rad;

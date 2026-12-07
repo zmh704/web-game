@@ -348,14 +348,28 @@ function update(delta) {
   // 倒地待救则可以**爬行**：速度压到 25%，能挪到掩体后或爬向队友，
   // 否则倒在地上只能干等，体验太被动。
   var moveDir = new THREE.Vector3();
+  // 摇杆幅度：1 = 全速；0.15~1 之间按曲线映射（见下方 magK）。
+  // -1 表示"这一帧不是摇杆输入"（键盘走满速）。
+  var _touchMagK = -1;
   if ((captureState && captureState.captured) || GS.escaped) {
     // 被抓住 / 已经撤离（主机观战等待队友）时移动键无效
+  } else if (window.TOUCH_MOVE && TOUCH_MOVE.active) {
+    // 触摸优先：摇杆给的是连续方向 + 幅度，不再退化成八向
+    moveDir.set(TOUCH_MOVE.x, 0, TOUCH_MOVE.y);
+    // 速度曲线：0.15 死区外给 45% 起步，0.8 以上满速。
+    // 不做成"线性 = 推多少走多少"是因为 5~10 岁孩子推小半格就走不动，
+    // 会误以为摇杆坏了；给一个 45% 的地板既保留微调，又不会"推了没反应"。
+    var _m = TOUCH_MOVE.mag;
+    var _t = Math.min(1, Math.max(0, (_m - 0.15) / 0.65));
+    _touchMagK = 0.45 + 0.55 * (_t * (2 - _t));   // easeOut
   } else {
     if (keys['w'] || keys['arrowup']) moveDir.z -= 1;
     if (keys['s'] || keys['arrowdown']) moveDir.z += 1;
     if (keys['a'] || keys['arrowleft']) moveDir.x -= 1;
     if (keys['d'] || keys['arrowright']) moveDir.x += 1;
+  }
 
+  {
     if (moveDir.length() > 0) {
       moveDir.normalize();
       var camDir = new THREE.Vector3(0, 0, -1);
@@ -379,7 +393,8 @@ function update(delta) {
         // 倒地爬行：只保留四分之一速度，且不吃任何加速加成（爬不快）
         if (GS.downed) spd = (typeof BALANCE !== 'undefined' && BALANCE.player && BALANCE.player.baseSpeed
           ? BALANCE.player.baseSpeed : 5) * 0.25;
-        moveVec.normalize().multiplyScalar(spd * delta);
+        var _finalSpeed = spd * (_touchMagK >= 0 ? _touchMagK : 1);
+        moveVec.normalize().multiplyScalar(_finalSpeed * delta);
         player.position.add(moveVec);
         clampPlayer();
         player.rotation.y = Math.atan2(moveVec.x, moveVec.z);
@@ -486,8 +501,10 @@ function update(delta) {
         _shipBlockRay.far = camWant;
         var shipHits = _shipBlockRay.intersectObject(ship, true);
         if (shipHits.length) {
-          // 停在遮挡点前面一点，最小 1.3 米 —— 再近就贴到自己脑袋上了
-          var camSafe = Math.max(1.3, shipHits[0].distance - 0.35);
+          // 停在遮挡点前面一点。下限从 1.3 提到 2.4 米：
+          // 1.3 米时镜头已经贴到角色后脑勺，画面被船壳完全糊住，
+          // 玩家连自己在哪都看不见。宁可让相机稍微"穿"一点，也要保住视野。
+          var camSafe = Math.max(2.4, shipHits[0].distance - 0.35);
           targetPos.copy(camFocus).addScaledVector(camVec, camSafe);
         }
       }
@@ -510,7 +527,11 @@ function update(delta) {
     }
 
     // 相机跟随也做帧率无关平滑（被拖拽时加快跟随，避免玩家被拖出画面）
-    var camK = 1 - Math.exp(-((captureState && captureState.captured) ? 10 : 6) * delta);
+    // 6 → 8.5。相机跟随的滞后会直接读成"操作不跟手"：
+    // 20~30fps 时 6/s 的平滑意味着镜头比人慢约半拍，人已经拐弯了画面还在原地，
+    // 主观感受就是"卡"。提到 8.5 后滞后缩短一半，视觉上仍然是平滑跟随，
+    // 但"我按下去它就动"的感觉回来了。被抓住时仍然用更快的 10（那是拖拽，必须紧贴）。
+    var camK = 1 - Math.exp(-((captureState && captureState.captured) ? 12 : 8.5) * delta);
     camera.position.lerp(targetPos, camK);
     // 命中震屏：偏移在 lookAt 之前叠加，视觉上是画面抖动而不是视线漂移
     if (window.VX && VX.vfx) {
@@ -528,6 +549,13 @@ function update(delta) {
   } else {
     updateMonster(delta);
   }
+
+  // 被追赶的紧张感：威胁评估 + 心跳/暗角/视野收窄/警示。
+  // 必须放在相机更新（上面的 lerp/lookAt）之后、怪物更新之后：
+  //   · 怪物位置要是这一帧最新的，算出来的距离才准；
+  //   · 相机抖动是加在已定稿的机位上，放前面会被 lerp 拉回去一半。
+  if (typeof updateThreat === 'function') updateThreat(delta);
+
   updateItems(delta);
 
   // 伪装者：主机 / 加入者 / 单机都各跑自己那一只（本地幻觉，见 ImpostorSystem.js）
@@ -542,6 +570,24 @@ function update(delta) {
 
   // 夜晚可见度：队友名字标签按距离显隐（模型本身靠雾自然淡出，不用管）
   if (typeof updateNightVisibility === 'function') updateNightVisibility();
+
+  // 医院空气浮尘（只在医院地图存在，非医院地图这个函数直接 return）
+  if (typeof updateHospitalDust === 'function') updateHospitalDust(delta, clock.elapsedTime);
+
+  // 主光阴影盒跟随玩家。
+  // 方向光的阴影贴图只有 26×26 米（1024² 下这是精度与覆盖的折中），
+  // 而地图是 120×120 —— 光源钉死在原点时，走出这 26 米就进入"没有阴影"的区域，
+  // 地上会出现一条笔直的明暗分界线（截图右下那块突兀的亮带就是它）。
+  // 让光源和它的 target 一起跟着玩家走，阴影盒就永远罩住玩家周围，
+  // 边界落在雾里（22 米外什么都看不见），接缝自然消失。
+  if (window.GAME_LIGHTS && GAME_LIGHTS.dir && typeof player !== 'undefined' && player) {
+    var _dl = GAME_LIGHTS.dir;
+    _dl.position.set(player.position.x + 14, 20, player.position.z + 10);
+    if (_dl.target) {
+      _dl.target.position.set(player.position.x, 0, player.position.z);
+      _dl.target.updateMatrixWorld();
+    }
+  }
 
   // 联机倒地/救援：累计救援进度、判定全员倒地
   if (typeof updateReviveSystem === 'function') updateReviveSystem(delta);
@@ -716,6 +762,22 @@ function update(delta) {
       }
       if (w.type === 'beam') {
         p.rotation.z += delta * 6;
+      }
+      if (w.type === 'arrow' && camera) {
+        // 立体字母要"读得出来"，所以每帧绕 Y 轴转向相机。
+        // 只绕 Y：整体 billboard（quaternion.copy(camera.quaternion)）会让字母
+        // 跟着镜头上仰而躺倒，从下往上看就变成一叠扁条，等于又回到"横的"。
+        // 加一点 Z 轴摇摆，飞出去的字才有"飘"的感觉而不是硬贴片。
+        var _ax = camera.position.x - p.position.x;
+        var _az = camera.position.z - p.position.z;
+        if (_ax * _ax + _az * _az > 0.0004) {
+          p.rotation.y = Math.atan2(_ax, _az);
+        }
+        p.rotation.z = Math.sin(clock.elapsedTime * 6 + (p.userData.spinPhase || 0)) * 0.10;
+        var _halo = p.children && p.children[1];
+        if (_halo && _halo.material) {
+          _halo.material.opacity = 0.04 + Math.sin(clock.elapsedTime * 9 + (p.userData.spinPhase || 0)) * 0.02;
+        }
       }
 
       // 性能优化：大幅降低拖尾粒子生成率
@@ -2030,13 +2092,81 @@ function pickRandomQuestion() {
 // 按原值渲染像素是逻辑像素的 6~12 倍，纯 CPU 光栅化扛不住。
 // 1.5 配合自适应下调（最低 0.7），在流畅和清晰之间取平衡。
 var _isMobileUA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-var _pixelRatioMax = Math.min(window.devicePixelRatio || 1, _isMobileUA ? 1.5 : 2);
+// 手机渲染像素上限。
+//
+// 这一行是"手机端卡"最直接的开关。算笔账：典型手机横屏 2340×1080、
+// devicePixelRatio 2.75，原来截到 1.5 → 渲染缓冲 3510×1620 ≈ 570 万像素，
+// 再乘上后处理那几个全屏 pass（一帧要过 4~7 遍全屏），填充量直接到
+// 1000 万像素级别。中端/低端 GPU（Mali-G52 一类，填充率 1 GP/s 上下）
+// 光这一项就吃掉 10~20ms，帧率必然掉。
+//
+// 收到 1.2 后像素量降到 360 万（-36%），2400×1080 的屏上仍然锐利，
+// 但填充压力回到 GPU 能兜住的区间。帧率富余时 adaptResolution 会自己升回来
+// （上限就是这里），所以不需要为"高配机"单独留一档。
+var _pixelRatioMax = Math.min(window.devicePixelRatio || 1, _isMobileUA ? 1.2 : 2);
 var _pixelRatioNow = _pixelRatioMax;
 var _fpsFrames = 0;
 var _fpsWindowStart = 0;
 var _resCooldownUntil = 0;
 
+// ============================================================
+// 后处理质量档的初始判定
+//
+// ?fx=off|low|high 可强制覆盖（排查"是不是特效导致卡"时用）。
+// 默认策略：软件渲染（SwiftShader，无显卡的机器/远程桌面/部分模拟器）
+// 直接关掉 —— 每帧多 4 个全屏 pass 在软件光栅化下是碾压性的开销，
+// 而这种机器上开光晕也换不来什么观感。真机（Adreno/Mali/Apple GPU）
+// 给高档，由下面的帧率监控负责往下调。
+// ============================================================
+function initFxQuality() {
+  if (!window.VX || !VX.postfx) return;
+  var forced = '';
+  try {
+    var m = /[?&]fx=([a-z]+)/.exec(location.search || '');
+    if (m) forced = m[1];
+  } catch (e) { }
+  if (forced === 'off') { VX.postfx.lockQuality(0); return; }
+  if (forced === 'low') { VX.postfx.lockQuality(1); return; }
+  if (forced === 'high') { VX.postfx.lockQuality(2); return; }
+
+  // 移动端从 1 档起步（4 个全屏 pass），不是 2 档（7 个）。
+  // 原来"非软件渲染就给满档"，等于开局就把最贵的一套管线压在手机 GPU 上，
+  // 一开始就掉帧 → 自适应降档又要等 1 秒多才生效 → 玩家第一印象就是"卡"。
+  // 反过来做：先给轻档，帧率确实富余（>57）再往上升，玩家感知不到降级。
+  var q = (_isMobileUA || IS_TOUCH) ? 1 : 2;
+  try {
+    var gl = renderer.getContext();
+    var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    var name = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    if (/swiftshader|software|llvmpipe|basic render/i.test(name)) q = 0;
+  } catch (e) { }
+  VX.postfx.setQuality(q);
+}
+
+// 帧率条（连点版本标记 3 次切换）。平时不写 DOM —— 只有条子可见时才更新。
+var _fpsMeterEl;  // undefined = 还没查过 DOM；null = 查过但页面上没有
+var _fpsMeterLastAt = 0, _fpsMeterFrames = 0;
+function updateFpsMeter(now) {
+  if (_fpsMeterEl === undefined) _fpsMeterEl = document.getElementById('fps-meter') || null;
+  if (!_fpsMeterEl || _fpsMeterEl.classList.contains('hidden')) {
+    // 隐藏期间重置计数，否则切回来的第一帧会拿"很久以前的时间戳"算出怪数字
+    _fpsMeterFrames = 0;
+    _fpsMeterLastAt = 0;
+    return;
+  }
+  _fpsMeterFrames++;
+  if (!_fpsMeterLastAt) { _fpsMeterLastAt = now; return; }
+  if (now - _fpsMeterLastAt < 500) return;
+  var fps = _fpsMeterFrames * 1000 / (now - _fpsMeterLastAt);
+  _fpsMeterFrames = 0;
+  _fpsMeterLastAt = now;
+  var pr = (typeof renderer !== 'undefined' && renderer) ? renderer.getPixelRatio().toFixed(2) : '?';
+  var fx = (window.VX && VX.postfx) ? VX.postfx.getQuality() : '-';
+  _fpsMeterEl.textContent = fps.toFixed(0) + ' FPS  ' + pr + 'x  fx' + fx;
+}
+
 function adaptResolution(now) {
+  if (typeof updateFpsMeter === 'function') updateFpsMeter(now);
   _fpsFrames++;
   if (!_fpsWindowStart) { _fpsWindowStart = now; return; }
   var elapsed = now - _fpsWindowStart;
@@ -2047,6 +2177,16 @@ function adaptResolution(now) {
   _fpsWindowStart = now;
 
   if (now < _resCooldownUntil) return;               // 调整后至少观察 1.5 秒
+
+  // 先降后处理质量，再降分辨率。
+  // 理由：分辨率一旦降到 0.7，画面糊得比"少一圈光晕"明显得多；
+  // 而光晕是氛围效果，丢掉它不损失任何可读信息。
+  if (window.VX && VX.postfx && !VX.postfx.isLocked()) {
+    var q = VX.postfx.getQuality();
+    if (fps < 42 && q > 0) { VX.postfx.setQuality(q - 1); _resCooldownUntil = now + 1500; return; }
+    if (fps > 57 && q < 2 && _pixelRatioNow >= _pixelRatioMax) { VX.postfx.setQuality(q + 1); _resCooldownUntil = now + 2500; return; }
+  }
+
   var next = _pixelRatioNow;
   if (fps < 45 && _pixelRatioNow > 0.7) {
     next = Math.max(0.7, _pixelRatioNow - 0.25);     // 掉帧 → 降精度
@@ -2056,6 +2196,9 @@ function adaptResolution(now) {
   if (next !== _pixelRatioNow) {
     _pixelRatioNow = next;
     renderer.setPixelRatio(next);                   // 内部会重设 drawing buffer，CSS 尺寸不变
+    if (window.VX && VX.postfx) {
+      try { VX.postfx.setSize(window.innerWidth, window.innerHeight, next); } catch (e) { }
+    }
     _resCooldownUntil = now + 1500;
     console.log('[Perf] fps=' + fps.toFixed(0) + ' → pixelRatio ' + next);
   }
@@ -2063,7 +2206,15 @@ function adaptResolution(now) {
 
 function animate() {
   requestAnimationFrame(animate);
-  var delta = Math.min(clock.getDelta(), 0.05);
+  var rawDelta = Math.min(clock.getDelta(), 0.05);
+  // 命中停顿：把这一帧的"世界时间"整体放慢，相机 lerp、怪物移动、动画
+  // 一起变慢，看起来就是画面顿了一下 —— 这是打击感的主体。
+  // 注意必须用原始 delta 去推 vfx 的计时，否则停顿会把自己拖长。
+  var _hsFactor = 1;
+  if (window.VX && VX.vfx && VX.vfx.hitStopFactor) {
+    _hsFactor = VX.vfx.hitStopFactor(rawDelta);
+  }
+  var delta = rawDelta * _hsFactor;
   var _now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   adaptResolution(_now);
 
@@ -2073,9 +2224,16 @@ function animate() {
     console.error('[Game] update() 出错:', e);
   }
   try {
-    renderer.render(scene, camera);
+    if (window.VX && VX.postfx) VX.postfx.render(scene, camera);
+    else renderer.render(scene, camera);
   } catch (e) {
+    // 后处理崩了就退回原生渲染，宁可没有光晕也不能黑屏
     console.error('[Game] render() 出错:', e);
+    try {
+      if (window.VX && VX.postfx) VX.postfx.setQuality(0);
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    } catch (e2) { }
   }
 }
 

@@ -655,7 +655,13 @@ function createPlayer(forRemote, characterOverride) {
   // 远程队友：只交出模型，位置由同步逻辑设置
   if (forRemote) return root;
 
-  root.position.set(0, groundY, -6);
+  // 出生点：中央房间 +Z 侧、离飞船 11 米，且**面朝飞船**。
+  // 原来在 z=-6（飞船旁边），而第三人称相机挂在玩家身后 6.2 米、高 3.45 米，
+  // 开局第一帧相机正好插进船壳里 —— 屏幕上只剩一块深色船体，玩家看不到自己，
+  // 也看不出这是哪儿。
+  // 换到 +Z 侧后：相机在玩家身后（更靠 +Z），视线朝 -Z 正好把整个飞船框进画面，
+  // 开场第一眼就看到"我的撤离目标在哪儿"，这是这个游戏最重要的一条信息。
+  root.position.set(0, groundY, 11);
   scene.add(root);
   player = root;
   window.player = player;

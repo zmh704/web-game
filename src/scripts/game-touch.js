@@ -11,7 +11,43 @@ function setupTouchControls() {
     var joyZone = document.getElementById('joystick-zone');
     var knob = document.getElementById('joystick-knob');
     var joyId = null, joyCX = 0, joyCY = 0, joyMax = 38;
-    function setMoveKeys(nx, ny) { keys['w'] = ny < -0.35; keys['s'] = ny > 0.35; keys['a'] = nx < -0.35; keys['d'] = nx > 0.35; }
+
+    // ------------------------------------------------------------
+    // 模拟摇杆输出
+    //
+    // 原来这里只把摇杆翻译成 w/a/s/d 四个布尔值（阈值 0.35），
+    // 等于把一根模拟摇杆压成了**八向数字输入**：
+    //   · 推 36% 和推到底速度完全一样（没有慢走）
+    //   · 方向只能在 8 个角度之间跳，微调方向时人物会"一顿一跳"
+    // 这是"操作不跟手"最直接的来源 —— 不是帧率问题，是输入精度问题。
+    //
+    // 现在输出连续量：单位方向 (x,y) + 幅度 mag(0~1)，交给移动逻辑按幅度
+    // 映射速度。keys 仍然同步维护，因为别处（动画、AI 判定）还在读它。
+    // ------------------------------------------------------------
+    var TOUCH_MOVE = window.TOUCH_MOVE || { x: 0, y: 0, mag: 0, active: false };
+    window.TOUCH_MOVE = TOUCH_MOVE;
+
+    function setMoveKeys(nx, ny) {
+      var mag = Math.sqrt(nx * nx + ny * ny);
+      if (mag < 0.15) {
+        // 死区：手指轻微抖动不该让角色挪步
+        TOUCH_MOVE.active = false;
+        TOUCH_MOVE.mag = 0;
+        TOUCH_MOVE.x = 0;
+        TOUCH_MOVE.y = 0;
+        keys['w'] = keys['s'] = keys['a'] = keys['d'] = false;
+        return;
+      }
+      var inv = 1 / mag;
+      TOUCH_MOVE.x = nx * inv;
+      TOUCH_MOVE.y = ny * inv;
+      TOUCH_MOVE.mag = Math.min(1, mag);
+      TOUCH_MOVE.active = true;
+      keys['w'] = ny < -0.3;
+      keys['s'] = ny > 0.3;
+      keys['a'] = nx < -0.3;
+      keys['d'] = nx > 0.3;
+    }
     function findTouch(list, id) { for (var i = 0; i < list.length; i++) { if (list[i].identifier === id) return list[i]; } return null; }
     joyZone.addEventListener('touchstart', function (e) {
         e.preventDefault();
@@ -33,6 +69,8 @@ function setupTouchControls() {
         e.preventDefault();
         if (!findTouch(e.changedTouches, joyId)) return;
         joyId = null; setMoveKeys(0, 0);
+        TOUCH_MOVE.active = false;
+        TOUCH_MOVE.mag = 0;
         knob.style.transform = 'translate(-50%,-50%)';
     }
     joyZone.addEventListener('touchend', joyEnd, { passive: false });

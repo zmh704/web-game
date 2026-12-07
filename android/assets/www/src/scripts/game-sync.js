@@ -1447,16 +1447,59 @@ var SyncManager = {
         }
       }
 
+      var rrig = rp.mesh.userData && rp.mesh.userData.rig;
+
+      // ---------- 走路动画 ----------
+      // 原来远端玩家只会"呼吸浮动 + 平移"：人在走廊里走，两条腿一动不动，
+      // 整体像被一张贴在滑板上的照片推着走。这是联机里最容易看出"不是真人"的一处。
+      //
+      // 协议里没有速度字段（也不想为了这个加字段），所以用**插值窗口内的位移**
+      // 反推速度：位置快照是离散的，先算这 100ms 走了多少米，再低通平滑一下。
+      // 站住时位移趋 0 → amt 衰减到 0 → 四肢自动回正，不需要额外写"停止"分支。
+      if (rrig && rp.prevState && rp.state) {
+        var mvx = rp.state.x - rp.prevState.x, mvz = rp.state.z - rp.prevState.z;
+        var mvSpeed = Math.sqrt(mvx * mvx + mvz * mvz) / Math.max(0.001, interpDuration / 1000);
+        rp.moveSpeed = (rp.moveSpeed || 0) + (mvSpeed - (rp.moveSpeed || 0)) * Math.min(1, delta * 10);
+        var amt = Math.min(1, rp.moveSpeed / 3.2);      // 3.2 m/s 视为满幅步幅
+        if (rp.state.downed) amt = 0;
+        if (amt > 0.015) {
+          rp.walkPhase = (rp.walkPhase || 0) + delta * (5.5 + amt * 6.0);
+        }
+        var sw = Math.sin(rp.walkPhase || 0) * 0.60 * amt;
+        if (rrig.hipL) rrig.hipL.rotation.x = sw;
+        if (rrig.hipR) rrig.hipR.rotation.x = -sw;
+        if (rrig.shoulderL) rrig.shoulderL.rotation.x = -sw * 0.55;
+        // 右手在挥击中由攻击动画接管，别打架
+        if (rrig.shoulderR && !(rp.attackAnim > 0)) rrig.shoulderR.rotation.x = sw * 0.55;
+        if (rrig.torso) rrig.torso.rotation.z = Math.sin((rp.walkPhase || 0) * 2) * 0.035 * amt;
+      }
+
       // 攻击挥臂：收到队友的 attack_fx 时这里会有一段 0.38 秒的挥动。
       // 远端模型没有逐帧动画系统，不主动复位的话手臂会永久停在抬起的位置。
       if (rp.attackAnim > 0) {
         rp.attackAnim -= delta;
-        var rrig = rp.mesh.userData && rp.mesh.userData.rig;
         if (rrig && rrig.shoulderR) {
           var at = 1 - Math.max(0, rp.attackAnim) / 0.38;
           rrig.shoulderR.rotation.x = -Math.sin(Math.PI * at) * 1.7;
           if (rp.attackAnim <= 0) rrig.shoulderR.rotation.x = 0;
         }
+      }
+
+      // ---------- 技能光环同步 ----------
+      // 队友按 Q 时，主机那边脚下会亮起角色色的双环，加入者这边原来什么都没有 ——
+      // 只能从"队友突然加速"猜他放了技能。快照里本来就带 skillActive，直接用它驱动。
+      var _skillOn = !!(rp.state && rp.state.skillActive > 0);
+      if (_skillOn && !rp.skillAura) {
+        rp.skillAura = this._buildAura ? this._buildAura(rp.character) : null;
+        if (rp.skillAura) rp.mesh.add(rp.skillAura);
+      } else if (!_skillOn && rp.skillAura) {
+        if (rp.skillAura.parent) rp.skillAura.parent.remove(rp.skillAura);
+        rp.skillAura = null;
+      }
+      if (rp.skillAura) {
+        var _pa = 1 + Math.sin(now * 0.006) * 0.10;
+        rp.skillAura.scale.set(_pa, 1, _pa);
+        rp.skillAura.rotation.y += delta * 0.8;
       }
 
       // 名字标签朝向相机
@@ -1575,6 +1618,22 @@ var SyncManager = {
   // 加入者完全看不到 —— 队友那边正在被围殴、屏幕上却毫无动静。
   // 这里按主机下发的起止坐标在本地重画一遍。
   // ============================================================
+  // 队友技能光环：颜色按角色区分，和本地 createPlayerAura 的观感对齐
+  _buildAura: function (character) {
+    if (typeof VX === 'undefined' || !VX.materials) return null;
+    var col = character === 'miaomiao' ? 0x9944ff : (character === 'baba' ? 0x8fd6ff : 0xff8800);
+    var g = new THREE.Group();
+    var inner = new THREE.Mesh(new THREE.RingGeometry(0.30, 0.44, 28), VX.materials.glow(col, 0.55, true));
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.045;
+    g.add(inner);
+    var outer = new THREE.Mesh(new THREE.RingGeometry(0.50, 0.62, 28), VX.materials.glow(col, 0.28, true));
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = 0.04;
+    g.add(outer);
+    return g;
+  },
+
   _replayMonsterAttackFx: function (data) {
     if (!data || typeof THREE === 'undefined') return;
     if (!window.VX || !VX.vfx) return;
@@ -1612,11 +1671,34 @@ var SyncManager = {
     var dir = new THREE.Vector3(dx / len, 0, dz / len);
     var mid = new THREE.Vector3((fromX + toX) / 2, 1.0, (fromZ + toZ) / 2);
 
-    VX.vfx.slashLines(mid, dir, color, {
-      count: 3,
-      length: 1.7 * scale,
-      spread: 0.34 * scale
-    });
+    // 医院专属怪物（主刀医生 / 疯魔病人）有一套自己的攻击表现：
+    // 骨锯横扫 vs 五道乱爪，长度、颜色、震屏都不一样。
+    // 原来这里不管什么怪都画同一条通用爪痕，结果是主机那边"钢锯劈下来"、
+    // 队友屏幕上是"红色爪子挠了一下" —— 同一次攻击在两块屏幕上不是同一件事。
+    var themed = false;
+    if (typeof window.hospitalAttackFX === 'function' &&
+        (data.model === 'surgeon' || data.model === 'patient')) {
+      // 类型一律以**协议里的 model** 为准，本地那只怪只贡献位置。
+      //
+      // 踩过的坑：直接用本地 hit 的 userData.type 时，一旦主机和加入者的类型
+      // 对不上（怪物刚重生换了 netId、主机侧临时替换过类型、快照还没下发），
+      // 就会按旧类型播特效 —— 比如主机那边医生在劈锯，加入者这只还记着"幽灵"，
+      // 幽灵分支直接 return true 什么都不画，整次攻击在队友屏幕上是全空的。
+      var fxSource = {
+        position: new THREE.Vector3(fromX, 0, fromZ),
+        userData: { type: { model: data.model, scale: scale, emissive: color } }
+      };
+      try {
+        themed = window.hospitalAttackFX(fxSource, new THREE.Vector3(toX, 0, toZ));
+      } catch (e) { themed = false; }
+    }
+    if (!themed) {
+      VX.vfx.slashLines(mid, dir, color, {
+        count: 3,
+        length: 1.7 * scale,
+        spread: 0.34 * scale
+      });
+    }
 
     // 只有"打的就是我"时才加受击爆点和震屏，打队友只放光带
     var me = window.player;

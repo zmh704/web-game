@@ -51,8 +51,15 @@ function buildRoom() {
   // 地面每块 tile 2.5 米，40 米房间正好 16 次平铺。
   // 必须是整数：多块地板相邻时 UV 才能对齐，否则接缝处图案错位出现竖线
   var FLOOR_TILE = 2.5;
+  // 同一张贴图同时用作 map 和 bumpMap：
+  // 色彩斑块的明暗恰好可以当高度图（亮=凸起），零额外贴图生成成本，
+  // 换来的是掠射角下地面不再是一片"平涂的色块"，近景有真实的颗粒起伏。
+  // bumpScale 只给 0.05：这个视角下地面占屏很大，给大了会变成一堆噪点。
+  var floorTex = M.ground(theme, Math.round(roomSize / FLOOR_TILE));
   var floorMat = new THREE.MeshStandardMaterial({
-    map: M.ground(theme, Math.round(roomSize / FLOOR_TILE)),
+    map: floorTex,
+    bumpMap: floorTex,
+    bumpScale: 0.05,
     roughness: 0.94,
     metalness: 0.0
   });
@@ -64,8 +71,11 @@ function buildRoom() {
   function wallMatFor(len) {
     var k = Math.max(0.5, Math.round(len * 2) / 2);
     if (wallMatCache[k]) return wallMatCache[k];
+    var tex = M.wall(theme, k / WALL_TILE, VX_ROOM.wallH / WALL_TILE);
     var m = new THREE.MeshStandardMaterial({
-      map: M.wall(theme, k / WALL_TILE, VX_ROOM.wallH / WALL_TILE),
+      map: tex,
+      bumpMap: tex,
+      bumpScale: 0.035,
       roughness: 0.88,
       metalness: 0.02
     });
@@ -214,6 +224,9 @@ function buildRoom() {
   createShip();
   scatterGroundDecor(theme);
   addChapterDecorations(chapterData);
+  addVerticalDecor(theme);
+  // 星空必须在装饰之后：它的 onBeforeRender 要拿到最终的 camera
+  buildNightSkyDome(theme);
 }
 
 // ============================================================
@@ -386,9 +399,15 @@ function createShip() {
   var theme = VX_ROOM.theme || VX.palette.theme(GS.chapter);
   var g = new THREE.Group();
 
-  var hullMat = M.std(0xdfe8f2, { rough: 0.35, metal: 0.55 });
-  var accentMat = M.std(theme.accent, { rough: 0.4, metal: 0.3 });
-  var darkMat = M.std(0x38415a, { rough: 0.55, metal: 0.4 });
+  // 船体是金属材质（metalness 0.55），而夜里场上的光只有 0.3 强度的冷月光 ——
+  // 金属在无环境的暗场里几乎不反光，玩家一睁眼看到的就是"一坨黑色大方块"。
+  // 这是开局第一眼的画面，必须可读：给船体一点冷色自发光当"夜航灯"，
+  // 甲板和舱体才会浮出来，而不是一个黑洞。
+  var hullMat = M.std(0xdfe8f2, { rough: 0.35, metal: 0.55, emissive: 0x33425e, emissiveIntensity: 0.22 });
+  var accentMat = M.std(theme.accent, {
+    rough: 0.4, metal: 0.3, emissive: theme.accent, emissiveIntensity: 0.55
+  });
+  var darkMat = M.std(0x38415a, { rough: 0.55, metal: 0.4, emissive: 0x141c2c, emissiveIntensity: 0.5 });
 
   // 主体：圆润的胶囊舱
   var hull = new THREE.Mesh(S.taper(0.95, 1.15, 2.0, 24, function (t) {
@@ -414,8 +433,11 @@ function createShip() {
   glassRim.rotation.x = -0.12;
   g.add(glassRim);
 
-  // 腰带
-  var band = new THREE.Mesh(new THREE.TorusGeometry(1.02, 0.08, 8, 28), accentMat);
+  // 腰带：改成加色发光的灯带。
+  // 飞船是撤离点，应该是全场最亮、最容易定位的东西 ——
+  // 原来它是普通受光材质，夜里和地面糊成一团。
+  var band = new THREE.Mesh(new THREE.TorusGeometry(1.02, 0.08, 8, 28),
+    M.glow(theme.accent, 0.55, true));
   band.position.y = 1.15;
   band.rotation.x = Math.PI / 2;
   g.add(band);
@@ -899,8 +921,327 @@ function createObstacle(x, y, z, color) {
   furniture.push(g);
 }
 
+// ============================================================
+// 夜空穹顶：星点 + 月亮
+//
+// 为什么需要它：天空目前是纯 CSS 渐变（body 背景），地平线以上是一片
+// 均匀的暗色。玩家 80% 的时间在平视偏下的视角，一旦抬头就是"空"。
+// 夜空缺的不是颜色，是**信息**——光点分布本身就能把"这是夜里的户外"
+// 这件事说清楚，也是画面里唯一能填补上半屏的元素。
+//
+// 为什么挂在相机上而不是放在场景远处：
+//   NightSystem 为了剔除远处几何，把 camera.far 压到雾距+8（约 30 米）。
+//   把星星放到 200 米外会直接被裁掉；把 far 放开又会把剔除收益吐回去。
+//   所以星星做成"半径 25 米的球壳，位置每帧跟随相机"——它永远在 far 之内，
+//   又因为距离足够远，视差小到像无限远。转到哪都有星，不会穿帮。
+//
+// fog:false 是必须的：雾会把任何东西染成地平线色，星星一旦吃雾就消失。
+// depthWrite:false + 正常 depthTest：星星能被墙/天花板正确遮挡。
+// ============================================================
+function buildNightSkyDome(theme) {
+  if (!scene) return null;
+  if (window.__skyDome && window.__skyDome.parent === scene) return window.__skyDome;
+
+  var group = new THREE.Group();
+  group.name = 'nightSkyDome';
+
+  // ---------- 星点：上半球均匀分布 ----------
+  // 三级亮度：远处大量暗星铺底、少量亮星点缀、极少数带暖色。
+  // 全部塞进一个 Points，只有 1 个 draw call。
+  var N = 460;
+  var pos = new Float32Array(N * 3);
+  var col = new Float32Array(N * 3);
+  var R = 25;
+  var tint = [
+    [0.72, 0.80, 1.00],   // 冷白（最多）
+    [1.00, 0.94, 0.82],   // 暖白
+    [0.84, 0.88, 1.00]
+  ];
+  for (var i = 0; i < N; i++) {
+    // 半球均匀采样：cos(theta) 均匀才不会在两极扎堆
+    var u = Math.random() * 2 - 1;         // cos(theta) ∈ (-1,1)
+    var phi = Math.random() * Math.PI * 2;
+    var r = Math.sqrt(Math.max(0, 1 - u * u));
+    var y = Math.abs(u);                    // 只取上半球
+    pos[i * 3] = Math.cos(phi) * r * R;
+    pos[i * 3 + 1] = y * R * 0.96 + 1.2;
+    pos[i * 3 + 2] = Math.sin(phi) * r * R;
+
+    var t = tint[Math.random() < 0.12 ? 1 : (Math.random() < 0.2 ? 2 : 0)];
+    // 亮度分布：大部分暗，少数亮 —— 均匀亮度会像"白噪点"，没有层次
+    var b = 0.34 + Math.pow(Math.random(), 2.4) * 0.66;
+    col[i * 3] = t[0] * b;
+    col[i * 3 + 1] = t[1] * b;
+    col[i * 3 + 2] = t[2] * b;
+  }
+  var geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+  // 星点贴图：不用默认的方形点。
+  // PointsMaterial 不给 map 时画出来是硬边方块（截图里像一堆灰方块故障），
+  // 加一张径向渐变的软圆之后才是"星"。
+  var starCanvas = document.createElement('canvas');
+  starCanvas.width = starCanvas.height = 32;
+  var sg = starCanvas.getContext('2d');
+  var srad = sg.createRadialGradient(16, 16, 0, 16, 16, 16);
+  srad.addColorStop(0.00, 'rgba(255,255,255,1)');
+  srad.addColorStop(0.30, 'rgba(255,255,255,0.92)');
+  srad.addColorStop(0.62, 'rgba(255,255,255,0.22)');
+  srad.addColorStop(1.00, 'rgba(255,255,255,0)');
+  sg.fillStyle = srad;
+  sg.fillRect(0, 0, 32, 32);
+  var starTex = new THREE.CanvasTexture(starCanvas);
+  if (THREE.SRGBColorSpace !== undefined) starTex.colorSpace = THREE.SRGBColorSpace;
+
+  var starMat = new THREE.PointsMaterial({
+    size: 0.34,
+    sizeAttenuation: true,
+    map: starTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 1,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false
+  });
+  // 星星必须是自发光语义：吃 tone mapping 会被曝光 0.72 压一档，
+  // 20 多米外的暗星会直接掉到背景色里，等于没画。
+  starMat.toneMapped = false;
+  var stars = new THREE.Points(geo, starMat);
+  stars.frustumCulled = false;   // 球壳包裹相机，剔除判定永远"在视野内"，关掉更省 CPU
+  group.add(stars);
+
+  // ---------- 月亮：实心盘 + 两层光晕 ----------
+  var moonCanvas = document.createElement('canvas');
+  moonCanvas.width = moonCanvas.height = 128;
+  var mg = moonCanvas.getContext('2d');
+  var mrad = mg.createRadialGradient(64, 64, 0, 64, 64, 64);
+  mrad.addColorStop(0.00, 'rgba(255,252,238,1)');
+  mrad.addColorStop(0.42, 'rgba(255,248,225,0.97)');
+  mrad.addColorStop(0.52, 'rgba(255,246,214,0.36)');
+  mrad.addColorStop(1.00, 'rgba(255,240,200,0)');
+  mg.fillStyle = mrad;
+  mg.fillRect(0, 0, 128, 128);
+  var moonTex = new THREE.CanvasTexture(moonCanvas);
+  if (THREE.SRGBColorSpace !== undefined) moonTex.colorSpace = THREE.SRGBColorSpace;
+
+  // 月亮放在固定的方位（左前方偏上 —— 开局默认朝 -Z，抬头就能看见）
+  var moonDist = 23.5;
+  var moonAz = -2.32, moonEl = 0.62;
+  var moonDir = new THREE.Vector3(
+    Math.sin(moonAz) * Math.cos(moonEl),
+    Math.sin(moonEl),
+    Math.cos(moonAz) * Math.cos(moonEl)
+  ).normalize();
+
+  var moonMat = new THREE.SpriteMaterial({
+    map: moonTex,
+    color: 0xfff6dd,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false
+  });
+  var moon = new THREE.Sprite(moonMat);
+  moon.position.copy(moonDir).multiplyScalar(moonDist);
+  moon.scale.setScalar(3.4);
+  group.add(moon);
+
+  // 外层淡晕：这一层会被后处理的光晕再放大一次，形成"月色"
+  var haloMat = new THREE.SpriteMaterial({
+    map: moonTex,
+    color: 0xbfd4ff,
+    transparent: true,
+    opacity: 0.16,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false
+  });
+  var halo = new THREE.Sprite(haloMat);
+  halo.position.copy(moon.position);
+  halo.scale.setScalar(13);
+  group.add(halo);
+
+  // 跟随相机：在渲染前把整组挪到相机位置，星空就永远"在无限远"
+  group.onBeforeRender = function () {
+    if (window.camera) group.position.copy(window.camera.position);
+  };
+  group.position.copy(window.camera ? window.camera.position : new THREE.Vector3());
+
+  scene.add(group);
+  window.__skyDome = group;
+  return group;
+}
+
+// ============================================================
+// 垂直地标：把画面上半幅"填满"
+//
+// 问题：这个场景的墙只有 1.75 米（矮墙设计是为了让玩家一眼看清远处的
+// 怪物，这是有意的），代价是第三人称视角下，地平线以上是一大片空。
+// 截图里上半屏除了空气什么都没有，画面信息量全靠地面撑着。
+//
+// 做法：在**房间靠边**的位置立一批 2.5~5 米高的地标物（砂岩柱 / 大树 /
+// 冰柱 / 玄武岩柱 / 水晶），高度越过墙顶，于是它们在天空中拉出剪影，
+// 上半屏立刻有了层次和"这是哪"的线索。
+//
+// 三个约束：
+//   · 全部用 InstancedMesh：每种形状 1 个 draw call，9 个房间加一起也才
+//     十几次调用，不会把 120 的 draw call 翻倍。
+//   · 只放在距房间中心 9~15 米、且避开门口的位置 —— 中间是战斗区，
+//     门口是必经通道，都不能挡。
+//   · 不加碰撞。这个项目的家具/障碍本来就没有碰撞（玩家能穿过去），
+//     给独立一批装饰加碰撞会让小朋友被看不见的东西卡住。
+// ============================================================
+function addVerticalDecor(theme) {
+  var M = VX.materials;
+  var decor = theme.decor;
+
+  // 每章一套参数。
+  // h 是「矮 / 高」两档柱高：实例化网格只能共享一个几何体，
+  // 高度变化靠两档 + 轻微整体缩放来做，不走 scale.y 拉伸。
+  var KIT = {
+    desert: {
+      r0: 0.30, r1: 0.44, h: [3.4, 5.6], seed: 6,
+      mat: 0xe2c896, rough: 0.95, crown: 0xd2ab78, crownR: 0.9, em: 0.26
+    },
+    forest: {
+      r0: 0.22, r1: 0.40, h: [3.6, 6.2], seed: 7,
+      mat: 0x8a7050, rough: 0.9, crown: 0x5f9c58, crownR: 1.5, em: 0.22
+    },
+    ice: {
+      r0: 0.28, r1: 0.50, h: [3.0, 5.2], seed: 6,
+      mat: 0xe6f4ff, rough: 0.35, crown: 0xeaf6ff, crownR: 0.0, em: 0.30
+    },
+    volcano: {
+      r0: 0.34, r1: 0.52, h: [3.2, 5.4], seed: 6,
+      mat: 0x7a5044, rough: 0.92, crown: 0xff6a2a, crownR: 0.0, em: 0.18
+    },
+    space: {
+      r0: 0.24, r1: 0.44, h: [3.2, 5.8], seed: 5,
+      mat: 0x7a6ec0, rough: 0.3, crown: 0xb28dff, crownR: 0.0, em: 0.35
+    }
+  };
+  var kit = KIT[decor] || KIT.forest;
+
+  // ---------- 落点 ----------
+  // 距房间中心 11~16 米：太近会挡住玩家正前方的战斗视野（上一版 9 米时，
+  // 一根柱子正好立在相机与人物的连线上，把角色整个遮住了），
+  // 太远（>17 米）又会掉进雾里。
+  var pts = [];
+  ROOMS.forEach(function (rm) {
+    var tries = 0, want = 2, placed = 0;
+    while (placed < want && tries < 60) {
+      tries++;
+      var ang = Math.random() * Math.PI * 2;
+      var dist = 11 + Math.random() * 5;
+      var x = rm.cx + Math.cos(ang) * dist;
+      var z = rm.cz + Math.sin(ang) * dist;
+      var lx = x - rm.cx, lz = z - rm.cz;
+      if (Math.abs(lx) > roomSize / 2 - 1.4 || Math.abs(lz) > roomSize / 2 - 1.4) continue;
+      // 避开门口：门在房间边界中点，向内 5 米内不立东西
+      if (Math.abs(Math.abs(lx) - roomSize / 2) < 5 && Math.abs(lz) < DOOR_HALF + 3) continue;
+      if (Math.abs(Math.abs(lz) - roomSize / 2) < 5 && Math.abs(lx) < DOOR_HALF + 3) continue;
+      // 避开中央飞船/撤离点
+      if (Math.abs(x) < 7.5 && Math.abs(z) < 7.5) continue;
+      var ok = true;
+      for (var q = 0; q < pts.length; q++) {
+        var ddx = pts[q][0] - x, ddz = pts[q][1] - z;
+        if (ddx * ddx + ddz * ddz < 10) { ok = false; break; }
+      }
+      if (!ok) continue;
+      pts.push([x, z]);
+      placed++;
+    }
+  });
+  if (!pts.length) return;
+
+  var dummy = new THREE.Object3D();
+
+  // emissive 是这里的重点：夜里方向光几乎垂直打下来，柱体的侧面吃不到光，
+  // 纯受光的柱子会变成比雾还暗的黑块（第一版就是这样，截图里完全看不见）。
+  // 给一点自发光当"月光边缘"，柱体才能在暗背景上立住轮廓。
+  var trunkMat = M.std(kit.mat, {
+    rough: kit.rough, flat: true,
+    emissive: kit.mat, emissiveIntensity: kit.em === undefined ? 0.25 : kit.em
+  });
+
+  var crownGeo, crownMat;
+  if (decor === 'forest') {
+    crownGeo = new THREE.SphereGeometry(1, 8, 6);
+    crownMat = M.std(kit.crown, { rough: 0.85, flat: true, emissive: kit.crown, emissiveIntensity: 0.22 });
+  } else if (decor === 'desert') {
+    crownGeo = new THREE.BoxGeometry(1.7, 0.24, 1.7);
+    crownMat = M.std(kit.crown, { rough: 0.92, flat: true, emissive: kit.crown, emissiveIntensity: 0.2 });
+  } else {
+    crownGeo = new THREE.ConeGeometry(0.66, 1.2, kit.seed);
+    crownMat = M.std(kit.mat, { rough: kit.rough, flat: true, emissive: kit.crown, emissiveIntensity: 0.5 });
+  }
+
+  // 一个高度档一组实例：柱身几何体按该档高度固定生成，实例只做整体缩放。
+  // 关键约束：**实例矩阵必须是各向同性缩放**。
+  // three 对 InstancedMesh 的法线只做 mat3(instanceMatrix) 直接变换，
+  // 不做逆转置 —— 非均匀缩放（比如 scale.y 拉 6 倍）会把法线方向算歪，
+  // 表面直接整块发黑。上一版的黑柱就是这么来的。
+  function emit(points, H) {
+    if (!points.length) return;
+    var geo = new THREE.CylinderGeometry(kit.r0, kit.r1, H, kit.seed, 1);
+    geo.translate(0, H / 2, 0);          // 原点落到底部，实例的 position 就是落地点
+    var trunks = new THREE.InstancedMesh(geo, trunkMat, points.length);
+    trunks.castShadow = true;
+    trunks.receiveShadow = true;
+
+    var crowns = new THREE.InstancedMesh(crownGeo, crownMat, points.length);
+    crowns.castShadow = true;
+
+    points.forEach(function (p, i) {
+      var s = 0.9 + Math.random() * 0.22;
+      var tilt = (Math.random() - 0.5) * 0.14;   // 5~8 度歪斜：笔直的圆柱一眼就假
+
+      dummy.position.set(p[0], groundY, p[1]);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, tilt);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+
+      var top = H * s;
+      if (decor === 'forest') {
+        var cr = kit.crownR * (0.85 + Math.random() * 0.4) * s;
+        dummy.position.set(p[0] - tilt * top * 0.5, groundY + top - cr * 0.35, p[1]);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        dummy.scale.set(cr, cr * 0.95, cr);
+      } else if (decor === 'desert') {
+        dummy.position.set(p[0] - tilt * top * 0.5, groundY + top, p[1]);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        var cs = 0.9 + Math.random() * 0.25;
+        dummy.scale.set(cs, cs, cs);
+      } else {
+        dummy.position.set(p[0] - tilt * top * 0.5, groundY + top - 0.15, p[1]);
+        dummy.rotation.set(0, Math.random() * Math.PI, 0);
+        var cs2 = 0.9 + Math.random() * 0.3;
+        dummy.scale.set(cs2, cs2, cs2);
+      }
+      dummy.updateMatrix();
+      crowns.setMatrixAt(i, dummy.matrix);
+    });
+
+    scene.add(trunks);
+    scene.add(crowns);
+  }
+
+  var hi = [], lo = [];
+  pts.forEach(function (p, i) { (i % 2 ? lo : hi).push(p); });
+  emit(hi, kit.h[1]);
+  emit(lo, kit.h[0]);
+}
+
 // ---------- 导出 ----------
 window.buildRoom = buildRoom;
+window.buildNightSkyDome = buildNightSkyDome;
+window.addVerticalDecor = addVerticalDecor;
 window.scatterGroundDecor = scatterGroundDecor;
 window.createLargeObstacles = createLargeObstacles;
 window.createShip = createShip;
